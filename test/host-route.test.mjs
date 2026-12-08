@@ -1,0 +1,589 @@
+/**
+ * End-to-end tests for the host half: register the real route through `apply`
+ * against a fake Cordis context, then drive it over real HTTP.
+ *
+ * Covers the whole request path — body reading, validation, session lookup,
+ * model resolution, digest hand-off, LLM streaming, caching, single-flight,
+ * busy detection, and every error code the client maps.
+ */
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { apply, ROUTE_PATH } from '../index.js'
+
+const SINGLETON = Symbol.for('dsh-handover.host')
+
+// ---------------------------------------------------------------- fixtures
+
+/** Build a two-turn session log, sequence numbers ascending from 1. */
+function sessionEvents({ turns = 1, reason = 'stop', tool = false } = {}) {
+  const events = []
+  let seq = 0
+  const push = (type, data) => {
+    seq += 1
+    events.push({ seq, type, data, time: seq })
+  }
+
+  for (let turn = 1; turn <= turns; turn += 1) {
+    push('turn/start', { turn })
+    push('request/header', { header: { config: { provider: 'deepseek', model: 'deepseek-v4-pro' } } })
+    push('user/message', { content: [{ type: 'text', text: `第 ${turn} 轮的用户要求，需要补全交接文档。` }] })
+    push('assistant/message', {
+      message: {
+        content: [
+          { type: 'reasoning', text: '先读文件再写。' },
+          { type: 'text', text: `第 ${turn} 轮助手结论：已完成初稿。` },
+        ],
+      },
+    })
+    if (tool) {
+      push('tool/call', { turn, step: 1, callId: `c${turn}`, name: 'write', arguments: JSON.stringify({ file_path: 'F:/dsh_plugins/dsh-handover/docs/DESIGN.md' }) })
+      push('tool/result', { turn, step: 1, message: { toolCallId: `c${turn}`, content: [{ type: 'text', text: 'ok' }] } })
+    }
+    push('turn/end', { turn, reason: { kind: reason } })
+  }
+  return events
+}
+
+function seqOfEnd(events, turn) {
+  const event = events.find(item => item.type === 'turn/end' && item.data.turn === turn)
+  return event.seq
+}
+
+const BRIEF = [
+  '## 目标',
+  '把交接插件补完并验证。',
+  '',
+  '## 已完成',
+  '主机路由与摘要生成已实现。',
+  '',
+  '## 未完成',
+  '补 README 与手动验收。',
+  '',
+  '## 关键文件与位置',
+  '- F:\\\\dsh_plugins\\\\dsh-handover\\\\index.js',
+  '',
+  '## 约束与偏好',
+  '不新增运行时依赖。',
+  '',
+  '## 验收标准',
+  'node --test 全绿。',
+].join('\n')
+
+async function* textStream(text, reason = { kind: 'stop' }) {
+  yield { type: 'text-delta', text }
+  yield { type: 'finish', reason }
+}
+
+/** A stream that only finishes when the caller aborts it. */
+async function* abortableStream(options) {
+  await new Promise((resolve) => {
+    if (options.signal?.aborted === true) resolve()
+    else options.signal?.addEventListener('abort', resolve, { once: true })
+  })
+  yield { type: 'finish', reason: { kind: 'aborted', failure: { name: 'AbortError', message: 'aborted' } } }
+}
+
+/** A stream held open until `release()` is called. */
+function gatedStream(text) {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const stream = async function* () {
+    await gate
+    yield { type: 'text-delta', text }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+  return { release, stream }
+}
+
+// ----------------------------------------------------------------- harness
+
+const servers = new Set()
+
+/**
+ * Register the route with a fake context and start a throwaway HTTP server.
+ * @param {object} options
+ */
+async function startHost({ events = sessionEvents(), readSession, stream, defaultModel, config = {} } = {}) {
+  const calls = { read: 0, llm: 0, options: [] }
+  let route
+
+  const sctx = {
+    webServer: {
+      register(candidate) {
+        route = candidate
+        return () => { route = undefined }
+      },
+    },
+    sessionQuery: {
+      readSession: async (sessionId) => {
+        calls.read += 1
+        if (readSession) return readSession(sessionId)
+        return { session: { sessionId, cwd: 'F:\\dsh_plugins\\dsh-handover' }, events }
+      },
+    },
+    llm: {
+      stream: (options) => {
+        calls.llm += 1
+        calls.options.push(options)
+        return (stream ?? ((opts) => textStream(BRIEF, { kind: 'stop' })))(options)
+      },
+    },
+    get: (name) => (name === 'agentDefaultModel' ? defaultModel : undefined),
+  }
+
+  const ctx = { inject: (names, callback) => callback(sctx) }
+  apply(ctx, config)
+
+  const server = http.createServer((req, res) => {
+    if (route === undefined || req.url !== ROUTE_PATH) {
+      res.writeHead(404, { 'content-type': 'text/plain' })
+      res.end('not found')
+      return
+    }
+    route.handler(req, res)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  servers.add(server)
+
+  const url = `http://127.0.0.1:${server.address().port}${ROUTE_PATH}`
+  return { calls, url, config }
+}
+
+function shutdown() {
+  for (const server of servers) {
+    server.closeAllConnections?.()
+    server.close()
+  }
+  servers.clear()
+  globalThis[SINGLETON]?.dispose?.()
+  delete globalThis[SINGLETON]
+}
+
+/** POST JSON (or raw text) and collect the parsed response. */
+function post(url, body, { method = 'POST', contentType = 'application/json' } = {}) {
+  const payload = typeof body === 'string' ? body : JSON.stringify(body)
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, {
+      method,
+      headers: {
+        'content-type': contentType,
+        'content-length': Buffer.byteLength(payload),
+      },
+    }, (res) => {
+      const chunks = []
+      res.on('data', (chunk) => chunks.push(chunk))
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        let json
+        try {
+          json = JSON.parse(text)
+        } catch {
+          json = undefined
+        }
+        resolve({ status: res.statusCode, headers: res.headers, text, json })
+      })
+    })
+    req.on('error', reject)
+    req.end(payload)
+  })
+}
+
+// ------------------------------------------------------------------- tests
+
+test('rejects non-POST methods', async () => {
+  const host = await startHost()
+  try {
+    const res = await post(host.url, { sessionId: 's1' }, { method: 'GET' })
+    assert.equal(res.status, 405)
+    assert.equal(res.json.code, 'method-not-allowed')
+  } finally {
+    shutdown()
+  }
+})
+
+test('rejects a non-JSON content type', async () => {
+  const host = await startHost()
+  try {
+    const res = await post(host.url, 'sessionId=s1', { contentType: 'text/plain' })
+    assert.equal(res.status, 415)
+    assert.equal(res.json.code, 'unsupported-media-type')
+  } finally {
+    shutdown()
+  }
+})
+
+test('rejects malformed and empty bodies', async () => {
+  const host = await startHost()
+  try {
+    const broken = await post(host.url, '{"sessionId":')
+    assert.equal(broken.status, 400)
+    assert.equal(broken.json.code, 'invalid-json')
+
+    const empty = await post(host.url, '')
+    assert.equal(empty.status, 400)
+    assert.equal(empty.json.code, 'invalid-json')
+  } finally {
+    shutdown()
+  }
+})
+
+test('rejects a body above maxBodyBytes', async () => {
+  const host = await startHost({ config: { maxBodyBytes: 1024 } })
+  try {
+    const res = await post(host.url, JSON.stringify({ sessionId: 's1', pad: 'x'.repeat(4000) }))
+    assert.equal(res.status, 400)
+    assert.equal(res.json.code, 'body-too-large')
+  } finally {
+    shutdown()
+  }
+})
+
+test('validates sessionId and endSeq', async () => {
+  const host = await startHost()
+  try {
+    for (const body of [
+      {},
+      { sessionId: '' },
+      { sessionId: '   ' },
+      { sessionId: 'x'.repeat(201) },
+      { sessionId: 'bad\u0000id' },
+      { sessionId: 's1', endSeq: -1 },
+      { sessionId: 's1', endSeq: 1.5 },
+    ]) {
+      const res = await post(host.url, body)
+      assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(body)}`)
+      assert.equal(res.json.code, 'bad-request')
+    }
+
+    const array = await post(host.url, '[]')
+    assert.equal(array.status, 400)
+  } finally {
+    shutdown()
+  }
+})
+
+test('maps a failed session read to 404', async () => {
+  const host = await startHost({
+    readSession: () => { throw new Error('unknown session') },
+  })
+  try {
+    const res = await post(host.url, { sessionId: 'missing' })
+    assert.equal(res.status, 404)
+    assert.equal(res.json.code, 'session-not-found')
+  } finally {
+    shutdown()
+  }
+})
+
+test('reports an empty range before calling the model', async () => {
+  const empty = await startHost({ events: [] })
+  try {
+    const res = await post(empty.url, { sessionId: 's1' })
+    assert.equal(res.status, 400)
+    assert.equal(res.json.code, 'empty-range')
+    assert.equal(empty.calls.llm, 0)
+  } finally {
+    shutdown()
+  }
+
+  const events = sessionEvents()
+  const partial = await startHost({ events: events.filter(event => event.type !== 'turn/end') })
+  try {
+    const res = await post(partial.url, { sessionId: 's1' })
+    assert.equal(res.status, 400)
+    assert.equal(res.json.code, 'empty-range')
+    assert.equal(partial.calls.llm, 0)
+  } finally {
+    shutdown()
+  }
+})
+
+test('reports no model when the session has no header and no default', async () => {
+  const host = await startHost({
+    events: sessionEvents().filter(event => event.type !== 'request/header'),
+  })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 422)
+    assert.equal(res.json.code, 'no-model')
+    assert.equal(host.calls.llm, 0)
+  } finally {
+    shutdown()
+  }
+})
+
+test('falls back to the default model selection', async () => {
+  const host = await startHost({
+    events: sessionEvents().filter(event => event.type !== 'request/header'),
+    defaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'high' }) },
+  })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 200)
+    assert.deepEqual(res.json.model, { provider: 'deepseek', model: 'deepseek-v4-pro', reasoningEffort: 'high' })
+    assert.equal(host.calls.options[0].reasoningEffort, 'high')
+  } finally {
+    shutdown()
+  }
+})
+
+test('generates a brief from a complete turn', async () => {
+  const events = sessionEvents({ turns: 2, tool: true })
+  const host = await startHost({ events })
+  try {
+    const res = await post(host.url, { sessionId: 'sess-1', endSeq: seqOfEnd(events, 2) })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.ok, true)
+    assert.equal(res.json.prompt, BRIEF)
+    assert.deepEqual(res.json.model, { provider: 'deepseek', model: 'deepseek-v4-pro' })
+    assert.deepEqual(res.json.draft, { mode: 'append' })
+    assert.equal(res.json.stats.turns, 2)
+    assert.equal(res.json.stats.toolCalls, 2)
+    assert.equal(res.json.stats.files, 1)
+    assert.ok(res.json.stats.chars > 0)
+    assert.equal(typeof res.json.stats.elapsedMs, 'number')
+
+    const options = host.calls.options[0]
+    assert.equal(options.provider, 'deepseek')
+    assert.equal(options.model, 'deepseek-v4-pro')
+    assert.equal(options.maxTokens, 8192)
+    assert.equal(options.messages.length, 1)
+    assert.match(options.messages[0].content[0].text, /# 会话交接素材/)
+    assert.match(options.messages[0].content[0].text, /F:\\dsh_plugins\\dsh-handover\\docs\\DESIGN\.md/)
+    assert.match(options.system, /会话交接员/)
+    assert.equal(options.signal.aborted, false)
+  } finally {
+    shutdown()
+  }
+})
+
+test('strips one wrapping code fence from the brief', async () => {
+  const host = await startHost({ stream: () => textStream(`\`\`\`markdown\n${BRIEF}\n\`\`\``) })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.prompt, BRIEF)
+  } finally {
+    shutdown()
+  }
+})
+
+test('caps the folded window at windowTurns', async () => {
+  const events = sessionEvents({ turns: 5 })
+  const host = await startHost({ events, config: { windowTurns: 2 } })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.stats.turns, 2)
+    assert.equal(res.json.stats.omittedTurns, 3)
+    const digest = host.calls.options[0].messages[0].content[0].text
+    assert.match(digest, /已省略较早的 3 轮/)
+  } finally {
+    shutdown()
+  }
+})
+
+test('honours an endSeq that cuts the log short', async () => {
+  const events = sessionEvents({ turns: 3 })
+  const host = await startHost({ events })
+  try {
+    const res = await post(host.url, { sessionId: 's1', endSeq: seqOfEnd(events, 1) })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.stats.turns, 1)
+    assert.equal(host.calls.options[0].messages[0].content[0].text.includes('第 2 轮'), false)
+  } finally {
+    shutdown()
+  }
+})
+
+test('caches a successful result and serves it without a second model call', async () => {
+  const host = await startHost()
+  try {
+    const first = await post(host.url, { sessionId: 's1' })
+    const second = await post(host.url, { sessionId: 's1' })
+    assert.equal(first.status, 200)
+    assert.equal(second.status, 200)
+    assert.equal(second.json.prompt, first.json.prompt)
+    assert.equal(host.calls.llm, 1)
+  } finally {
+    shutdown()
+  }
+})
+
+test('collapses concurrent identical requests into one model call', async () => {
+  const gated = gatedStream(BRIEF)
+  const host = await startHost({ stream: gated.stream })
+  try {
+    const both = Promise.all([
+      post(host.url, { sessionId: 's1' }),
+      post(host.url, { sessionId: 's1' }),
+    ])
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    gated.release()
+    const [first, second] = await both
+    assert.equal(first.status, 200)
+    assert.equal(second.status, 200)
+    assert.equal(host.calls.llm, 1)
+  } finally {
+    shutdown()
+  }
+})
+
+test('refuses a second range of the same session while one is running', async () => {
+  const events = sessionEvents({ turns: 2 })
+  const gated = gatedStream(BRIEF)
+  const host = await startHost({ events, stream: gated.stream })
+  try {
+    const first = post(host.url, { sessionId: 's1', endSeq: seqOfEnd(events, 1) })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const second = await post(host.url, { sessionId: 's1', endSeq: seqOfEnd(events, 2) })
+    assert.equal(second.status, 429)
+    assert.equal(second.json.code, 'busy')
+    gated.release()
+    assert.equal((await first).status, 200)
+  } finally {
+    shutdown()
+  }
+})
+
+test('maps an output cap hit to output-truncated', async () => {
+  const host = await startHost({ stream: (options) => textStream('前半段', { kind: 'max-tokens' }) })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 502)
+    assert.equal(res.json.code, 'output-truncated')
+  } finally {
+    shutdown()
+  }
+})
+
+test('maps a provider error finish to llm-failed', async () => {
+  const host = await startHost({
+    stream: (options) => textStream('', { kind: 'error', failure: { code: 'AUTH', message: 'bad key' } }),
+  })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 502)
+    assert.equal(res.json.code, 'llm-failed')
+    assert.match(res.json.message, /AUTH/)
+  } finally {
+    shutdown()
+  }
+})
+
+test('maps a thrown stream to llm-failed', async () => {
+  const host = await startHost({
+    stream: () => (async function* () { throw new Error('socket closed') })(),
+  })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 502)
+    assert.equal(res.json.code, 'llm-failed')
+    assert.match(res.json.message, /socket closed/)
+  } finally {
+    shutdown()
+  }
+})
+
+test('maps too little output to empty-output', async () => {
+  const host = await startHost({ stream: (options) => textStream('太短') })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 502)
+    assert.equal(res.json.code, 'empty-output')
+  } finally {
+    shutdown()
+  }
+})
+
+test('aborts a generation that exceeds timeoutMs and answers 504', async () => {
+  const host = await startHost({ stream: abortableStream, config: { timeoutMs: 1000 } })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 504)
+    assert.equal(res.json.code, 'timeout')
+  } finally {
+    shutdown()
+  }
+})
+
+test('dispose unregisters the route', async () => {
+  const host = await startHost()
+  try {
+    assert.equal((await post(host.url, { sessionId: 's1' })).status, 200)
+    globalThis[SINGLETON].dispose()
+    assert.equal(globalThis[SINGLETON], undefined)
+    assert.equal((await post(host.url, { sessionId: 's1' })).status, 404)
+  } finally {
+    shutdown()
+  }
+})
+
+test('answers 503 cancelled to the owner and its waiter when disposal aborts the run', async () => {
+  const host = await startHost({ stream: abortableStream })
+  try {
+    const owner = post(host.url, { sessionId: 's1' })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    const waiter = post(host.url, { sessionId: 's1' })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    globalThis[SINGLETON].dispose()
+
+    const [first, second] = await Promise.all([owner, waiter])
+    assert.equal(first.status, 503)
+    assert.equal(first.json.code, 'cancelled')
+    assert.equal(second.status, 503)
+    assert.equal(second.json.code, 'cancelled')
+  } finally {
+    shutdown()
+  }
+})
+
+test('aborts the in-flight generation when the client disconnects', async () => {
+  const signals = []
+  const host = await startHost({
+    stream: (options) => {
+      signals.push(options.signal)
+      return abortableStream(options)
+    },
+  })
+  try {
+    const body = JSON.stringify({ sessionId: 's1' })
+    await new Promise((resolve) => {
+      const req = http.request(host.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+      })
+      req.on('error', () => resolve())
+      req.end(body)
+      setTimeout(() => {
+        req.destroy()
+        resolve()
+      }, 100)
+    })
+
+    const deadline = Date.now() + 2000
+    while (Date.now() < deadline && signals[0]?.aborted !== true) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.equal(signals.length, 1)
+    assert.equal(signals[0].aborted, true)
+  } finally {
+    shutdown()
+  }
+})
+
+test('fills a missing mandatory section with （未提及）', async () => {
+  const partial = BRIEF.replace(/## 验收标准[\s\S]*$/, '').trimEnd()
+  const host = await startHost({ stream: () => textStream(partial) })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 200)
+    assert.match(res.json.prompt, /## 验收标准\n（未提及）$/)
+  } finally {
+    shutdown()
+  }
+})
+

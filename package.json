@@ -1,0 +1,42 @@
+{
+  "name": "dsh-handover",
+  "version": "0.1.0",
+  "description": "Compress a completed turn into a self-contained task brief and open it as a draft in a new session.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ruochen361/dsh-handover.git"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "icon.svg",
+    "cordis.patch.yml",
+    "docs",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": ">=0.2.3-alpha.2 <0.3.0"
+  },
+  "scripts": {
+    "test": "node --test --test-isolation=none test/config.test.mjs test/prompt.test.mjs test/digest.test.mjs test/route.test.mjs test/host-route.test.mjs test/client.test.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

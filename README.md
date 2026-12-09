@@ -1,9 +1,11 @@
 # dsh-handover
 
-**把一轮对话压成一份自包含的任务书，在新会话里以草稿形式开出。**
+[![npm version](https://img.shields.io/npm/v/dsh-handover?color=cb3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/dsh-handover)
+[![dsh](https://img.shields.io/badge/dsh-%E2%89%A50.2.3--alpha.2-5b6ee1)](#安装)
+[![dshfind](https://dshfind.com/api/badge/ruochen361/dsh-handover?lang=zh)](https://dshfind.com/zh/plugins/ruochen361/dsh-handover?ref=badge)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
-![version](https://img.shields.io/badge/version-0.2.0-blue)
-![dsh](https://img.shields.io/badge/dsh-%E2%89%A50.2.3--alpha.2-5b6ee1)
+**把一轮对话压成一份自包含的任务书，在新会话里以草稿形式开出。**
 
 一轮结束后，点输入框上方的「交接」：当前模型把该会话折叠成一份六段式任务书——目标、已完成、未完成、关键文件与位置、约束与偏好、验收标准——写进一个新会话的**输入框草稿**并跳过去。你可以编辑、换模型，再决定发不发。
 

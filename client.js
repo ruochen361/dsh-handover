@@ -24,8 +24,12 @@ window.__ModuleLoader__.load({
       loading: '生成中',
       done: '已交接',
       kept: '已有草稿，任务书未写入',
+      keptHint: '——清空输入框或改用 append 后再试',
       error: '生成失败',
       retry: '点击重试',
+      errorSep: '：',
+      retrySuffix: '（点击重试）',
+      retryHint: '，点击重试',
       errorNoWorkspace: '找不到这个会话所属的工作区',
       errorDraftBlocked: '新会话的输入框当前不可写入',
       errorNotRetained: '新会话没能打开',
@@ -52,8 +56,12 @@ window.__ModuleLoader__.load({
       loading: 'Generating',
       done: 'Handed over',
       kept: 'A draft already exists; brief not written',
+      keptHint: '. Clear the draft first, or use draftMode: append',
       error: 'Handover failed',
       retry: 'retry',
+      errorSep: ': ',
+      retrySuffix: ' (retry)',
+      retryHint: ' — click to retry',
       errorNoWorkspace: 'No workspace found for this session',
       errorDraftBlocked: 'The new session input is not writable right now',
       errorNotRetained: 'The new session could not be opened',
@@ -310,15 +318,15 @@ window.__ModuleLoader__.load({
           : phase === 'kept'
             ? text('kept')
             : phase === 'error'
-              ? `${text('error')}：${text(reason ?? 'errorLlmFailed')}（${text('retry')}）`
+              ? `${text('error')}${text('errorSep')}${text(reason ?? 'errorLlmFailed')}${text('retrySuffix')}`
               : text('action')
 
       const title = doneLike
         ? text('done')
         : phase === 'kept'
-          ? `${text('kept')}——清空输入框或改用 append 后再试`
+          ? `${text('kept')}${text('keptHint')}`
           : phase === 'error'
-            ? `${text('error')}：${text(reason ?? 'errorLlmFailed')}，点击重试`
+            ? `${text('error')}${text('errorSep')}${text(reason ?? 'errorLlmFailed')}${text('retryHint')}`
             : text('title')
 
       // done 的 2s 展示窗内也禁点：避免连点两次把同一份任务书 append 两遍。

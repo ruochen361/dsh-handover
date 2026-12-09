@@ -11,11 +11,18 @@
  * success cache and single-flight map, both process-local.
  */
 
-import { resolveConfig } from './lib/config.mjs'
+import { CONFIG_DEFAULTS, Config, resolveConfig } from './lib/config.mjs'
 import { foldEvents } from './lib/digest.mjs'
 import { cleanOutput, missingHeadings, systemPromptFor } from './lib/prompt.mjs'
 
+export { Config }
+
 export const ROUTE_PATH = '/dsh-handover/generate'
+
+/** Settings namespace of this plugin, as published by the profile composition. */
+const NAMESPACE = 'dsh-handover'
+/** Field names the save proxy accepts; anything else is rejected before the service call. */
+const CONFIG_KEYS = new Set(Object.keys(CONFIG_DEFAULTS))
 
 const SINGLETON = Symbol.for('dsh-handover.host')
 const CACHE_TTL_MS = 5 * 60_000
@@ -35,7 +42,11 @@ export function apply(ctx, config) {
     }
   }
 
-  const instance = createInstance(resolveConfig(config))
+  // The schema fields are volatile: Cordis keeps `config` as stable references
+  // and the loader writes new values into them on save. Snapshot per request
+  // (in `handle`) so a settings edit applies to the next generation without a
+  // restart, while a request in flight keeps the values it started with.
+  const instance = createInstance(config)
   globalThis[SINGLETON] = instance
   instance.start(ctx)
 }
@@ -126,6 +137,85 @@ function createInstance(cfg) {
     }
   }
 
+  /**
+   * Settings writes proxied through this route: the settings RPC reply can be
+   * lost on the way back to the plugin's own component (observed on the desktop
+   * build), so the same `settings.mutate` runs here and the result travels back
+   * as a plain JSON response instead.
+   */
+  async function handleSave(sctx, req, res) {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, code: 'method-not-allowed', message: 'only POST is supported' })
+    const settings = sctx.get('settings')
+    if (settings === undefined || typeof settings.mutate !== 'function') {
+      return sendJson(res, 503, { ok: false, code: 'settings-unavailable', message: 'the settings service is absent' })
+    }
+
+    let payload
+    try {
+      payload = await readJsonBody(req, 256 * 1024, BODY_WAIT_MS)
+    } catch (error) {
+      return sendJson(res, 400, { ok: false, code: 'bad-request', message: 'failed to read the request body' })
+    }
+
+    const ops = payload?.ops
+    if (!Array.isArray(ops) || ops.length === 0 || ops.length > CONFIG_KEYS.size) {
+      return sendJson(res, 400, { ok: false, code: 'bad-request', message: 'ops must be a non-empty array' })
+    }
+    for (const op of ops) {
+      if (op?.op !== 'set' || !Array.isArray(op.path) || op.path.length !== 1 || !CONFIG_KEYS.has(op.path[0])) {
+        return sendJson(res, 400, { ok: false, code: 'bad-request', message: 'unsupported operation' })
+      }
+    }
+    const revision = typeof payload?.expectedRevision === 'number' ? payload.expectedRevision : undefined
+    try {
+      await settings.mutate(NAMESPACE, ops, revision)
+    } catch (error) {
+      return sendJson(res, 200, {
+        ok: false,
+        code: typeof error?.code === 'string' ? error.code : 'mutate-failed',
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+    return describeInto(settings, res)
+  }
+
+  async function handleDescribe(sctx, res) {
+    const settings = sctx.get('settings')
+    if (settings === undefined || typeof settings.describe !== 'function') {
+      return sendJson(res, 503, { ok: false, code: 'settings-unavailable', message: 'the settings service is absent' })
+    }
+    return describeInto(settings, res)
+  }
+
+  /** Report the namespace's current value and revision after a write. */
+  async function describeInto(settings, res) {
+    try {
+      const snapshot = await settings.describe({ redactSecrets: true })
+      const namespaces = Array.isArray(snapshot?.namespaces) ? snapshot.namespaces : []
+      const view = namespaces.find((item) => item?.ns === NAMESPACE)
+      if (view === undefined) return sendJson(res, 200, { ok: true })
+      return sendJson(res, 200, {
+        ok: true,
+        revision: snapshot.revision ?? view.revision,
+        value: view.value ?? CONFIG_DEFAULTS,
+        writable: view.writable !== false,
+      })
+    } catch {
+      // The write already succeeded; a describe failure must not read as one.
+      return sendJson(res, 200, { ok: true })
+    }
+  }
+
+  function sendJson(res, status, payload) {
+    const body = JSON.stringify(payload)
+    res.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-length': Buffer.byteLength(body),
+      'cache-control': 'no-store',
+    })
+    res.end(body)
+  }
+
   function dispose() {
     if (disposed) return
     disposed = true
@@ -144,10 +234,25 @@ function createInstance(cfg) {
     if (globalThis[SINGLETON] === instance) delete globalThis[SINGLETON]
   }
 
-  async function handle(sctx, config, inst, req, res) {
+  async function handle(sctx, rawConfig, inst, req, res) {
+    const url = new URL(req.url ?? '/', 'http://local')
+    if (url.pathname === ROUTE_PATH) {
+      if (url.searchParams.get('save') === '1') {
+        await handleSave(sctx, req, res)
+        return
+      }
+      if (url.searchParams.get('describe') === '1') {
+        await handleDescribe(sctx, res)
+        return
+      }
+    }
     if (req.method !== 'POST') {
       return fail(res, 405, 'method-not-allowed', 'only POST is supported')
     }
+
+    // Snapshot the volatile references once: this request sees one consistent
+    // configuration even if the user saves the form mid-flight.
+    const config = resolveConfig(rawConfig)
 
     const contentType = String(req.headers?.['content-type'] ?? '')
     if (!/^application\/json\b/i.test(contentType)) {
@@ -515,3 +620,5 @@ function readJsonBody(req, limit, waitMs) {
     req.on('error', onError)
   })
 }
+
+

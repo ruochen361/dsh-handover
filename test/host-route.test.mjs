@@ -105,7 +105,7 @@ const servers = new Set()
  * Register the route with a fake context and start a throwaway HTTP server.
  * @param {object} options
  */
-async function startHost({ events = sessionEvents(), readSession, stream, defaultModel, config = {} } = {}) {
+async function startHost({ events = sessionEvents(), readSession, stream, defaultModel, config = {}, settings } = {}) {
   const calls = { read: 0, llm: 0, options: [] }
   let route
 
@@ -130,14 +130,19 @@ async function startHost({ events = sessionEvents(), readSession, stream, defaul
         return (stream ?? ((opts) => textStream(BRIEF, { kind: 'stop' })))(options)
       },
     },
-    get: (name) => (name === 'agentDefaultModel' ? defaultModel : undefined),
+    get: (name) => {
+      if (name === 'agentDefaultModel') return defaultModel
+      if (name === 'settings') return settings
+      return undefined
+    },
   }
 
   const ctx = { inject: (names, callback) => callback(sctx) }
   apply(ctx, config)
 
   const server = http.createServer((req, res) => {
-    if (route === undefined || req.url !== ROUTE_PATH) {
+    const pathname = String(req.url ?? '').split('?')[0]
+    if (route === undefined || pathname !== ROUTE_PATH) {
       res.writeHead(404, { 'content-type': 'text/plain' })
       res.end('not found')
       return
@@ -147,8 +152,8 @@ async function startHost({ events = sessionEvents(), readSession, stream, defaul
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   servers.add(server)
 
-  const url = `http://127.0.0.1:${server.address().port}${ROUTE_PATH}`
-  return { calls, url, config }
+  const origin = `http://127.0.0.1:${server.address().port}${ROUTE_PATH}`
+  return { calls, url: origin, origin, config }
 }
 
 function shutdown() {
@@ -587,3 +592,125 @@ test('fills a missing mandatory section with （未提及）', async () => {
   }
 })
 
+
+// ------------------------------------------------------- settings save proxy
+
+/** A settings service double that enforces revision checks like the real one. */
+function fakeSettings({ revision = 0, value = { windowTurns: 6 } } = {}) {
+  const calls = { mutate: [], describe: 0 }
+  return {
+    calls,
+    async mutate(ns, ops, expected) {
+      calls.mutate.push({ ns, ops, expected })
+      if (expected !== revision) {
+        const error = new Error('stale revision')
+        error.code = 'stale-revision'
+        throw error
+      }
+      revision += 1
+      for (const op of ops) value[op.path[0]] = op.value
+      return value
+    },
+    async describe() {
+      calls.describe += 1
+      return { revision, namespaces: [{ ns: 'dsh-handover', value, writable: true, revision }] }
+    },
+  }
+}
+
+test('save applies operations host-side and answers with the fresh view', async () => {
+  const settings = fakeSettings()
+  const host = await startHost({ settings })
+  try {
+    const res = await post(`${host.origin}?save=1`, {
+      ops: [{ op: 'set', path: ['windowTurns'], value: 4 }],
+      expectedRevision: 0,
+    })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.ok, true)
+    assert.equal(res.json.revision, 1)
+    assert.equal(res.json.value.windowTurns, 4)
+    assert.deepEqual(settings.calls.mutate, [{
+      ns: 'dsh-handover',
+      ops: [{ op: 'set', path: ['windowTurns'], value: 4 }],
+      expected: 0,
+    }])
+  } finally {
+    shutdown()
+  }
+})
+
+test('save reports a stale revision instead of a transport error', async () => {
+  const settings = fakeSettings({ revision: 3 })
+  const host = await startHost({ settings })
+  try {
+    const res = await post(`${host.origin}?save=1`, {
+      ops: [{ op: 'set', path: ['windowTurns'], value: 4 }],
+      expectedRevision: 0,
+    })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.ok, false)
+    assert.equal(res.json.code, 'stale-revision')
+  } finally {
+    shutdown()
+  }
+})
+
+test('save rejects unknown fields before touching the settings service', async () => {
+  const settings = fakeSettings()
+  const host = await startHost({ settings })
+  try {
+    const res = await post(`${host.origin}?save=1`, {
+      ops: [{ op: 'set', path: ['notAField'], value: 1 }],
+      expectedRevision: 0,
+    })
+    assert.equal(res.status, 400)
+    assert.equal(res.json.code, 'bad-request')
+    assert.equal(settings.calls.mutate.length, 0)
+  } finally {
+    shutdown()
+  }
+})
+
+test('save rejects non-set operations and empty ops', async () => {
+  const host = await startHost({ settings: fakeSettings() })
+  try {
+    const unset = await post(`${host.origin}?save=1`, {
+      ops: [{ op: 'unset', path: ['windowTurns'] }],
+      expectedRevision: 0,
+    })
+    assert.equal(unset.status, 400)
+    const empty = await post(`${host.origin}?save=1`, { ops: [], expectedRevision: 0 })
+    assert.equal(empty.status, 400)
+  } finally {
+    shutdown()
+  }
+})
+
+test('save answers 503 when the settings service is absent', async () => {
+  const host = await startHost()
+  try {
+    const res = await post(`${host.origin}?save=1`, {
+      ops: [{ op: 'set', path: ['windowTurns'], value: 4 }],
+      expectedRevision: 0,
+    })
+    assert.equal(res.status, 503)
+    assert.equal(res.json.code, 'settings-unavailable')
+  } finally {
+    shutdown()
+  }
+})
+
+test('describe returns the namespace value and revision', async () => {
+  const settings = fakeSettings({ revision: 7, value: { windowTurns: 2 } })
+  const host = await startHost({ settings })
+  try {
+    const res = await post(`${host.origin}?describe=1`, {})
+    assert.equal(res.status, 200)
+    assert.equal(res.json.ok, true)
+    assert.equal(res.json.revision, 7)
+    assert.equal(res.json.value.windowTurns, 2)
+  } finally {
+    shutdown()
+  }
+})

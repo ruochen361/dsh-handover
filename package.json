@@ -1,6 +1,6 @@
 {
   "name": "dsh-handover",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Compress a completed turn into a self-contained task brief and open it as a draft in a new session.",
   "repository": {
     "type": "git",
@@ -10,12 +10,14 @@
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
     "client.js",
     "lib",
+    "locale/*.json",
     "icon.svg",
     "cordis.patch.yml",
     "docs",
@@ -24,8 +26,11 @@
   "engines": {
     "dsh": ">=0.2.3-alpha.2 <0.3.0"
   },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.20.0-alpha.1"
+  },
   "scripts": {
-    "test": "node --test --test-isolation=none test/config.test.mjs test/prompt.test.mjs test/digest.test.mjs test/route.test.mjs test/host-route.test.mjs test/client.test.mjs"
+    "test": "node --test --test-isolation=none test/config.test.mjs test/schema.test.mjs test/prompt.test.mjs test/digest.test.mjs test/route.test.mjs test/host-route.test.mjs test/client.test.mjs test/locale.test.mjs"
   },
   "dsh": {
     "bundle": {
@@ -35,8 +40,12 @@
       "platform": "web",
       "immediately": true,
       "inject": [
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
       ]
     }
   }
 }
+
+
+

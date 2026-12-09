@@ -1,7 +1,3 @@
 - insert:
     - id: dsh-handover
       name: 'dsh-handover'
-      config:
-        windowTurns: 12
-        maxDigestChars: 30000
-        draftMode: append

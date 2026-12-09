@@ -2,7 +2,7 @@
 
 **把一轮对话压成一份自包含的任务书，在新会话里以草稿形式开出。**
 
-![version](https://img.shields.io/badge/version-0.1.0-blue)
+![version](https://img.shields.io/badge/version-0.2.0-blue)
 ![dsh](https://img.shields.io/badge/dsh-%E2%89%A50.2.3--alpha.2-5b6ee1)
 
 一轮结束后，点输入框上方的「交接」：当前模型把该会话折叠成一份六段式任务书——目标、已完成、未完成、关键文件与位置、约束与偏好、验收标准——写进一个新会话的**输入框草稿**并跳过去。你可以编辑、换模型，再决定发不发。
@@ -20,7 +20,9 @@
 dsh plugin --profile web add dsh-handover
 ```
 
-装好后重启 DSH，或在插件页确认 `dsh-handover` 已启用。
+装好后重启 DSH，或在插件页确认 `dsh-handover` 已启用。插件依赖 `@deepseek-ai/schemastery`（与 DSH 运行时同版本）：从 npm 安装时随插件装好；本地 `link:` 开发需在插件目录执行 `pnpm install`（仓库用 hoisted 布局，见 `pnpm-workspace.yaml`），否则 Host 启动会报找不到依赖。
+
+升级插件后：`index.js` 的改动要重启 DSH；只改 `client.js` 时刷新页面（Ctrl+R）即可生效。
 
 ## 使用
 
@@ -32,7 +34,9 @@ dsh plugin --profile web add dsh-handover
 
 ## 配置
 
-`cordis.patch.yml` 的 bundle 行可带 `config`，合并到默认值；非法值静默回退默认。
+v0.2 起 `index.js` 导出 `Config`（schemastery schema），由 Cordis 在激活时校验并补默认值。7 个字段都标了 `.volatile()`：DSH 的 settings 服务只列出含 volatile 字段的 schema，否则整个 namespace 会被静默跳过。
+
+这版 DSH 的插件页**不会**自动把 Host 的 schema 画成表单：bundle 详情页只渲染插件自己通过 `plugins.bundle.config` 槽注册的组件。因此配置表单由 `client.js` 自带——插件管理 → `dsh-handover` → 配置区，7 个字段的默认值、范围、说明与 schema 同源，保存由组件 POST 到插件自己的 `?save=1` 路由，Host 端调 `settings.mutate`（带 revision 的原子写入）再把新值原样回传——桌面端这条 settings RPC 的响应回不到插件组件里，直连页面 `mutate` 会一直卡在“保存中”。保存后新值由 loader 原地写进运行中插件的配置引用并**立即生效**，下一次生成就用新值，不需要重启或重载插件。原有 `cordis.patch.yml` 的 `config:` 写法仍然有效，表单与 YAML 改的是同一份配置。
 
 | 键 | 默认 | 范围 | 说明 |
 |---|---|---|---|
@@ -44,7 +48,11 @@ dsh plugin --profile web add dsh-handover
 | `draftMode` | `append` | `append` / `replace` / `keep` | 目标草稿已存在时：追加 / 替换 / 保留并停在原会话 |
 | `language` | `auto` | `auto` / `zh` / `en` | 任务书语言；`auto` 跟随对话 |
 
+校验是严格的：越界、小数、未知枚举值会在激活时报错并指出字段（如 `$.windowTurns expected number >= 1 but got 0`），不再静默回退默认值。字段缺省或显式写 `null` 时按该字段默认值处理（与表单清空一致）。未知键会被保留但不参与校验，也不影响运行。运行时在每次请求开始时再走一遍 `resolveConfig`，把 volatile 引用解包成普通值快照——因此保存只影响之后的请求，正在跑的那次生成仍用它开始时的配置。
+
 ## 隐私与成本
 
 - 只读已落盘的事件；素材不落盘、不打日志、不发第三方，只发给当前会话所用的模型路由。
 - 每次点击是一次独立 LLM 调用（≈ 一次长回复）；不点就没有调用。
+
+

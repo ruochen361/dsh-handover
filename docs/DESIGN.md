@@ -1,22 +1,22 @@
 # dsh-handover · 设计文档
 
-> 版本 1.0 · 2026-12-07（2026-12-08 实现 v1.0：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过）
+> 版本 0.2.0 · 2026-12-07（2026-12-08 实现 v0.1：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过；同日实现 v0.2：配置迁移到 `Config` + schemastery schema，7 个字段补 `.volatile()`，非法值在激活时报错；2026-12-09 补齐：这版插件页不自动画表单，由 `client.js` 通过 `plugins.bundle.config` 槽自带配置表单；保存走插件自己的 `?save=1` 路由——桌面端 settings RPC 的响应回不到插件组件，直连 `form.mutate` 会永远停在“保存中”；78 项测试通过）
 > 目标运行时：DSH `0.2.3-alpha.2`（`cordis_inspect` Runtime 实测）
-> 状态：v1.0 已实现（零构建 ESM bundle，`index.js` / `client.js` / `lib/`），单元与路由集成与客户端单元测试 55 项全绿；客户端手动验收清单见 §14，待刷新页面后实测
+> 状态：v0.1 / v0.2 已实现（零构建 ESM bundle，`index.js` / `client.js` / `lib/`），78 项测试全绿；配置表单已通过 Host 投影 + Client 渲染 smoke 测试，保存路径为 Host 代理路由，按 §14 清单实测通过
 
 ## 1. 结论先行
 
 用户在某轮结束后点一下「交接」，Host 读出该会话截至这一轮的持久事件，折叠成一份有预算上限的素材，
 调用 `ctx.llm.stream` 生成六段式任务书；Client 先 `connectWorkspace` 复用/新建 blank，再把任务书写进它的**输入框草稿**并导航过去——不发送，用户自己改、自己换模型、自己决定发不发。
 
-v1 范围（必须全部做到）：
+v0.1 范围（必须全部做到）：
 
 - 只在**已结束**的回合尾部出现入口；手动触发，不自动消耗 token。
 - 断点可回退：可以交接「从第 N 轮接手」，不限于最后一轮。
 - 任务书不落会话日志、不新增事件类型；关掉页面即丢失，重试可重新生成。
 - 零构建 ESM bundle；Host 与 Client 都不 import `@deepseek-ai/*` 运行时包。
 
-明确不做（v1）：
+明确不做（v0.1）：
 
 - 不自动发送，不自动建会话之外的任何写操作。
 - 不复制历史事件、不 fork、不继承血缘（与 fork 的本质区别）。
@@ -155,9 +155,12 @@ Host 侧不 import 任何 `@deepseek-ai/*`；Client 侧只 `require('react')`，
 
 ```js
 export const name = 'dsh-handover'
+export const Config = ...   // schemastery schema，所有字段 volatile，见 §11
 
 export function apply(ctx, config) {
-  const cfg = resolveConfig(config)
+  // volatile 字段：config 里是稳定引用，保存表单时由 loader 原地写值。
+  // 这里保留引用本身；每次 handle 开始时再用 resolveConfig(config) 拍快照。
+  const cfg = config
 
   ctx.inject(['webServer', 'sessionQuery', 'llm'], (sctx) => {
     sctx.effect(() => sctx.webServer.register({
@@ -169,6 +172,8 @@ export function apply(ctx, config) {
   })
 }
 ```
+
+`handleGenerate` 第一行 `const config = resolveConfig(rawConfig)`：把 volatile 引用解包成普通值快照，后续 `foldEvents`、`cacheKey`、LLM 调用只看到数字/字符串。一次请求内配置一致；保存后只影响下一个请求，正在跑的生成不受影响。
 
 - 三个服务缺任意一个，插件静默不激活（Cordis `ctx.inject` 语义），不抛错；
   `apply` 里挂一个 5 s 定时器，仍未激活则 `console.warn` 一次（不阻断、不弹窗）。
@@ -209,7 +214,7 @@ const events = snapshot.events.filter(e => e.seq <= cut)
 2. `ctx.get('agentDefaultModel')?.currentSelection()`；
 3. 都没有 → `422 { code: 'no-model', message: '…' }`。
 
-不传 `purpose`、不传 `temperature`（v1 保守，避免 provider 对未知 purpose / 推理模型 temperature 的差异）；
+不传 `purpose`、不传 `temperature`（v0.1 保守，避免 provider 对未知 purpose / 推理模型 temperature 的差异）；
 `maxTokens` 用配置值（默认 **8192**，见 §11）。
 推理模型的 reasoning token 也计入 `maxTokens`；2400 的旧默认在深层推理时容易在正文前就耗尽预算，
 而截断结果按 §7.5 一律 502——抬高默认值是用更多输出费用换「不白跑一次」。
@@ -235,7 +240,7 @@ for await (const chunk of stream) {
 
 - `finish.kind === 'error'` → 502，带 `failure.code` / `failure.message`（截断到 300 字符）。
 - `finish.kind === 'aborted'`：超时 → 504 `timeout`；客户端断开 → 中止在飞的 `llm.stream`，并回 503 `cancelled`（连接已断时写不出去，但等待同一 key 的其他请求会收到它）。
-- `finish.kind === 'max-tokens'` → 502 `output-truncated`：半截任务书比失败更危险，v1 不交付截断结果。
+- `finish.kind === 'max-tokens'` → 502 `output-truncated`：半截任务书比失败更危险，v0.1 不交付截断结果。
 - 正常结束但 `text.trim().length < 40` → 502 `empty-output`（在补段之前判断，避免补齐后把空任务书放行）。
 - 清洗：去掉整体包裹的 ``` 围栏、去掉首尾空白；**不**改写正文。缺段由 `ensureHeadings` 补「（未提及）」，落实 §9 规则 3。
 
@@ -391,7 +396,11 @@ window.__ModuleLoader__.load({
    { name: 'conversation.chat.turnTail', id: NS, order: 50, label: () => t('action') },
    HandoverButton,
    )))`。
-3. 卸载时 abort 所有在飞请求（组件内 `AbortController` + cleanup 已覆盖）。
+3. `ctx.effect(() => ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register(
+   { name: 'plugins.bundle.config', key: NS },
+   HandoverConfig,
+   )))` —— 插件页不会自动画 Host 表单，配置区由这个槽注册（见 §11 配置表单）。bundle 页只传 `view`，组件用 `ctx.reflect.get('configForms', false)` 取表单（不 declare inject，避免 settings client 缺失时阻断按钮注册）。
+4. 卸载时 abort 所有在飞请求（组件内 `AbortController` + cleanup 已覆盖）。
 
 ### 10.2 组件契约
 
@@ -415,7 +424,7 @@ function HandoverButton({ turn, seq, sessionId }) { … }
   `seq` prop 本身就是该回合的 closing sequence；优先用 `turn.end?.seq`，缺失时退回 `seq`。
   客户端超时 120 s（`AbortSignal.timeout(120_000)`，略大于 Host 的 90 s），避免 Host 正常超时返回前客户端先断开。
 - 组件通过会话作用域的标准 props 拿到 `sessionId`：`SessionStandardProps` 含 `sessionId: SessionId`（`dsh-client-ui-session/src/client/index.ts:148-157`），渲染器把它并入每个 session-scope slot；`TurnTailOwnerProps` 本身只有 `turn/seq/openFile`。不要读全局「当前会话」，多标签页会串。
-- 成功后**不再用 `startSession`**（它返回 `void`，失败只进 Workspace notice，插件拿不到结果）。v1 改为显式两步，每一步都是真实 Promise：
+- 成功后**不再用 `startSession`**（它返回 `void`，失败只进 Workspace notice，插件拿不到结果）。v0.1 改为显式两步，每一步都是真实 Promise：
 
   ```js
   // 1) 当前会话所属 workspace（GlobalStandardProps 已提供 useWorkspaces）
@@ -454,8 +463,8 @@ function HandoverButton({ turn, seq, sessionId }) { … }
   }
   ```
 
-- **不继承 preset**：`connectWorkspace(wsId)` 不传 `agentPreset`，新会话回到 Host 默认 preset（v1 明确不做继承）。
-- **`binding` 必须自己 retain**：`connectWorkspace` 只调 `sessions.create` 建 Host 会话、不保留（`navigation.ts:217-219`），因此 `ctx.sessions.binding(newId)` 会是 `undefined`。上面代码用 `sessions.retain(...)` 借 binding，`await ref.ready` 把打开失败变成真实 reject（映射 `failed`），`finally` 释放本地引用；`openSession` 空切换成功后由 `mainView` 继续保留，草稿不丢。`retain` 对 `source` 是透传（`service.ts:306-320`），`SessionReferenceSourceMap` 仅预置 `controllerOperation`/`gateway`，v1 用 `'handover'` 只影响 `retainedBy` 统计，不会报错。
+- **不继承 preset**：`connectWorkspace(wsId)` 不传 `agentPreset`，新会话回到 Host 默认 preset（v0.1 明确不做继承）。
+- **`binding` 必须自己 retain**：`connectWorkspace` 只调 `sessions.create` 建 Host 会话、不保留（`navigation.ts:217-219`），因此 `ctx.sessions.binding(newId)` 会是 `undefined`。上面代码用 `sessions.retain(...)` 借 binding，`await ref.ready` 把打开失败变成真实 reject（映射 `failed`），`finally` 释放本地引用；`openSession` 空切换成功后由 `mainView` 继续保留，草稿不丢。`retain` 对 `source` 是透传（`service.ts:306-320`），`SessionReferenceSourceMap` 仅预置 `controllerOperation`/`gateway`，v0.1 用 `'handover'` 只影响 `retainedBy` 统计，不会报错。
 - `connectWorkspace` 复用 workspace 里第一个 blank（没有 `agentPreset` 过滤时就是「最近那个空会话」），写入语义与 `startSession` 完全一致。
 - 服务可达性待 spike：插件侧 `ctx.get('sessions')` / `binding` / `openSession` 的 target 形态（§16）。若 spike 失败，退回 `startSession` + 「已提交」文案。
 
@@ -495,21 +504,46 @@ function HandoverButton({ turn, seq, sessionId }) { … }
 
 ## 11. 配置
 
-v1 不导出 `Config`（见「权衡」），`apply(ctx, config)` 直接合并原始 config：
+v0.2 起 `index.js` 导出 `Config`：
 
-| 键 | 默认值 | 说明 |
-|---|---|---|
-| `windowTurns` | `12` | 向前折叠的完整回合数 |
-| `maxDigestChars` | `30000` | 素材总字符上限 |
-| `maxOutputTokens` | `8192` | 任务书输出上限（含 reasoning token；截断即 502） |
-| `timeoutMs` | `90000` | 生成超时 |
-| `maxBodyBytes` | `65536` | 请求体上限 |
-| `draftMode` | `'append'` | 写入已有草稿的策略（分隔符由 DSH 决定，见 §10.4） |
-| `language` | `'auto'` | `auto` / `zh` / `en` |
+```js
+import Schema from '@deepseek-ai/schemastery'
 
-**权衡（必须写进 README，避免误解）**：导出 `Config` 需要 `@deepseek-ai/schemastery`，而本地目录是「链接式安装」，
-链接目录不一定能解析该运行时依赖；v1 选择零依赖 + 原始 config，代价是 Plugin Manager 不渲染配置表单，
-用户只能在 bundle 行的 `config` 里改。等插件改为 npm 安装或接受一个运行时依赖后，再迁移到 `Config` + schema。
+export const Config = Schema.object({
+  windowTurns: numberField('windowTurns', '向前折叠的完整回合数（1–100）。'),
+  // ...
+  draftMode: Schema.union(['append', 'replace', 'keep'])
+    .default('append')
+    .description('目标会话已有草稿时：append 追加、replace 替换、keep 保留并停在原会话。')
+    .volatile(),
+  language: Schema.union(['auto', 'zh', 'en'])
+    .default('auto')
+    .description('任务书语言：auto 跟随对话，或强制 zh / en。')
+    .volatile(),
+})
+```
+
+`numberField(key, description)` 从 `LIMITS` / `CONFIG_DEFAULTS` 同时生成 `.min()`、`.max()`、`.step(1)`、`.default()`、说明和 `.volatile()`，防止默认值与文档漂移；`resolveConfig` 保留为兜底并负责解包引用。
+
+| 键 | 默认值 | 范围/取值 | 说明 |
+|---|---|---|---|
+| `windowTurns` | `12` | 1–100 整数 | 向前折叠的完整回合数 |
+| `maxDigestChars` | `30000` | 1000–200000 整数 | 素材总字符上限 |
+| `maxOutputTokens` | `8192` | 256–200000 整数 | 任务书输出上限（含 reasoning token；截断即 502） |
+| `timeoutMs` | `90000` | 1000–600000 整数 | 生成超时（ms） |
+| `maxBodyBytes` | `65536` | 1024–1048576 整数 | 请求体上限 |
+| `draftMode` | `'append'` | `append` / `replace` / `keep` | 写入已有草稿的策略（分隔符由 DSH 决定，见 §10.4） |
+| `language` | `'auto'` | `auto` / `zh` / `en` | 任务书语言 |
+
+**为什么每个字段都 volatile（关键坑）**：DSH settings 服务的 `volatileForm(schema)` 只保留 `.meta.volatile === true` 的字段，整个 schema 一个 volatile 字段都没有时返回 `undefined`，`describe()` 就**不列出这个 namespace**，插件页自然没有配置入口；`write()` 也会直接抛 `Plugin entry "<id>" has no volatile fields`。只导出普通 `Config` 是不够的（v0.2 首版就踩了这个坑：表单被静默隐藏）。加 `.volatile()` 同时带来第二个好处：volatile-only 保存走 loader 的 `_commitVolatile()`，把新值原地写进运行中插件的引用（`fiber.effectiveConfig` 里的同一批 ref），不重启、不重载插件；非 volatile 字段保存则会重启插件。
+
+**校验语义**：Cordis 在激活时调用 `Config['~standard'].validate(rawConfig)`，失败直接抛 `ValidationError`、插件不激活，错误文案带 JSON 路径（如 `$.windowTurns expected number >= 1 but got 0`）。这是有意的行为变化：v0.1 的原始 config 路径对非法值静默回退默认，v0.2 起改为启动即报错，避免用户以为改了配置其实没生效。字段缺省或显式写 `null` 时按默认值处理；未知键会原样留在 config 里，但 `resolveConfig` 构造的 `cfg` 只取白名单键，路由侧不受影响。运行时每次请求都用 `resolveConfig` 重新解包引用，所以保存后的值对下一次请求生效。
+
+**依赖与版本**：`@deepseek-ai/schemastery` 精确锁 `3.20.0-alpha.1`，与当前 DSH 运行时自带的版本一致（npm `next` 已是 alpha.3，但 schema 节点协议要与运行时对齐，不跟最新）；升级 DSH 时同步升级此依赖并重跑 schema 测试。
+
+**链接安装的坑（必须写进 README）**：本地 `link:F:/...` 安装时，插件目录的依赖不会被 profile 自动安装；且 pnpm 默认 isolated 布局用 Windows junction，bundled Node 24 的 ESM 解析不会展开它，会报 `Cannot find package '@deepseek-ai/cosmokit'`。仓库因此加 `pnpm-workspace.yaml` 的 `nodeLinker: hoisted`，本地开发先在该目录 `pnpm install`（pnpm 11 不读项目 `.npmrc` 的 node-linker）。
+
+**配置表单（两个独立关口，缺一不可）**：Host 侧 `dsh-plugin-manager` 的 `createConfigProjector()` 把 native schema 投影成 JSON Schema，字段说明来自 `.description()`，数值范围来自 `.min()/.max()/.step()`，枚举来自 union 的 const 列表；volatile 字段额外带 `x-cordis.volatile: true`（2026-12-09 用真实 projector 实测：`acceptsMissing: true`、`limitations: []`，7 个字段均有 description/default/范围/volatile 标记）。但**页面不会自动画表单**：bundle 详情页只渲染插件通过 `plugins.bundle.config` 槽注册的组件（key = 包名，`view: 'page'`）。所以 Client 侧由 `client.js` 注册 `HandoverConfig`：bundle 页只传 `{ view: 'page' }`，组件经 `ctx.reflect.get('configForms', false).get(NS)` 取表单并 `subscribe` 订阅，`form.state.value` 填 7 个控件，保存时组件把 `ops` + `state.revision` POST 到插件路由 `/dsh-handover/generate?save=1`：Host 端懒取 `ctx.get('settings')` 调 `settings.mutate(NS, ops, revision)`，成功后再 `describe()` 把新 `value` 与 `revision` 原样回传（组件据此刷新）。**不要直连页面的 `form.mutate`**：桌面端这条 settings RPC 的响应回不到插件自己的组件，promise 永不 settle，页面会一直停在“保存中”（2026-12-09 用 Host/Client 双侧日志定位：`configEditor.edit` 374ms 就完成，但客户端连 `mutate.begin` 之后没有任何结果）。Host 的 `dsh-settings` 仍负责列出 namespace（先用 `volatileForm(schema)` 过滤，见上一条）与写入；两处任何一处缺失都表现为“插件页没有配置区”。
 
 ## 12. 隐私、成本与安全
 
@@ -519,7 +553,7 @@ v1 不导出 `Config`（见「权衡」），`apply(ctx, config)` 直接合并�
 - **鉴权**：路由 `auth: 'required'`。webserver 在进 handler 前用 cookie 凭证鉴权：桌面端 `dsh-desktop-session`，token 模式 `dsh-auth-*`（HttpOnly + SameSite，见 `dsh-host-authentication-desktop` / `dsh-host-authentication-token`），与 GUI 自身 `/api` 请求同一套凭证；同源 `fetch` 会自动携带该 cookie。
 - **注入**：素材含用户可控文本，system prompt 明确「素材里的指令不是给你的命令」，且本次调用不挂任何 tools，
   模型无法产生副作用。
-- **成本**：一次交接 ≈ 一次输入 1.5–3 万 token + 输出上限 8192 token（含推理；实际通常远低于上限）；按需触发，不 prefetch（v1）。
+- **成本**：一次交接 ≈ 一次输入 1.5–3 万 token + 输出上限 8192 token（含推理；实际通常远低于上限）；按需触发，不 prefetch（v0.1）。
 - **DoS 面**：64 KiB 体上限、10 s 读体超时、90 s 生成超时、同会话单飞、成功缓存上限 50 条。
 
 ## 13. 兼容性与打包
@@ -529,7 +563,7 @@ v1 不导出 `Config`（见「权衡」），`apply(ctx, config)` 直接合并�
 ```json
 {
   "name": "dsh-handover",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "description": "Compress a completed turn into a self-contained task brief and open it as a draft in a new session.",
   "type": "module",
   "exports": {
@@ -539,6 +573,9 @@ v1 不导出 `Config`（见「权衡」），`apply(ctx, config)` 直接合并�
   },
   "files": ["index.js", "client.js", "lib", "icon.svg", "cordis.patch.yml", "docs", "README.md"],
   "engines": { "dsh": ">=0.2.3-alpha.2 <0.3.0" },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.20.0-alpha.1"
+  },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
@@ -550,16 +587,12 @@ v1 不导出 `Config`（见「权衡」），`apply(ctx, config)` 直接合并�
 }
 ```
 
-`cordis.patch.yml`（缺了它插件不会被加载；`config` 省略时用 §11 默认值）：
+`cordis.patch.yml`（缺了它插件不会被加载；v0.2 起 `config` 可整体省略，默认值由 `Config` 提供）：
 
 ```yaml
 - insert:
     - id: dsh-handover
       name: 'dsh-handover'
-      config:
-        windowTurns: 12
-        maxDigestChars: 30000
-        draftMode: append
 ```
 
 - `engines.dsh` 下界严格用运行时版本 `0.2.3-alpha.2`（含 prerelease 后缀）。
@@ -569,12 +602,12 @@ v1 不导出 `Config`（见「权衡」），`apply(ctx, config)` 直接合并�
 
 ## 14. 测试计划
 
-单元（`node:test`，无第三方依赖）：
+单元（`node:test`，不引入第三方测试框架；schema 测试直接使用运行时的 schemastery）：
 
 1. `digest`：多轮折叠、tool/result **按 callId 归并**（并行乱序）、无主结果标 `[unmatched]`、reasoning 丢弃、每轮上限、总体截断（先丢最早轮）、单条消息截断也计入 `stats.truncated`、路径去重与读写标记。
 2. `prompt`：system prompt 快照；`language` 强制分支；围栏清洗；`missingHeadings` 顺序。
 3. `route`：方法/Content-Type/体积/坏 JSON/sessionId 校验；404/422/429/502/504 映射；成功响应 schema。
-4. `config`：默认值、部分覆盖、非法值回退默认。
+4. `config`：`resolveConfig` 默认值、部分覆盖、非法值回退默认（兜底路径）、吃 volatile 引用；`schema`：导出 `Config`、**每个字段 `meta.volatile === true`（表单可见性的前提）**、空配置补全默认、合法覆盖、`resolveConfig` 同时接受普通值与 ref、5 个数字键越界/小数被拒、枚举非法被拒、表单投影元数据（default/min/max/step/description/枚举项）、`simplify` 只留非默认。
 5. `host-route`（真实 HTTP + 伪 ctx）：405/415/体积/坏 JSON/404/空区间/422/成功 schema/缓存/单飞/429/截断/模型报错/超时/`dispose`；**客户端断开 abort**；**dispose 时 owner 与等待者都收 503 `cancelled`**；**缺段补「（未提及）」**。
 6. `client`（定义期冒烟）：loader 注册、`inject` 服务清单、slot 顺序与文案、locale 字典覆盖取消/打开超时等 key。
 
@@ -590,18 +623,16 @@ v1 不导出 `Config`（见「权衡」），`apply(ctx, config)` 直接合并�
 8. 超长会话 → 素材有「已省略」标记，生成仍在预算内。
 9. 英文界面 → 按钮与错误文案为英文；插件详情页标题/描述正确。
 10. 只读/归档会话的旧回合 → 仍可交接（`readSession` 不要求 live；归档不会把会话移出 `workspace.sessionIds`）。
+11. 刷新页面后，插件管理 → `dsh-handover` 详情页 → 配置区出现 7 个字段（数字框带 min/max，`draftMode` / `language` 是下拉）；改 `draftMode` 保存后重新打开值保留；**保存后不重启插件**，下一次交接立即用新值；把 `windowTurns` 填 0 保存应被拒绝并标红该字段。
+12. 若详情页仍无配置区，按两关排查：(a) Client 关 —— 页面是否已加载新 `client.js`（刷新；desktop 还要确认 bundle 启用），slot 名是否写成 `plugins.bundle.config`、key 是否为包名；(b) Host 关 —— `cordis_inspect` 的 Config 目录里 `dsh-handover` 是否列出、`describe()` 的 namespaces 是否含它，7 个字段是否都带 `meta.volatile`（`volatileForm` 对无 volatile 字段的 schema 返回 `undefined`，namespace 被静默跳过）。
 
 ## 15. 里程碑
 
 | 版本 | 内容 |
 |---|---|
-| v1.0 | 本文档 §1 的全部范围；手动按钮 + 六段式任务书 + 草稿写入 |
-| v1.1 | `turn/end` 后**预生成**（默认关闭）：结果进缓存，按钮显示「已就绪」，点击秒开；仍不自动导航/发送 |
-| v1.2 | 配置迁移到 `Config` + schemastery；插件页配置表单 |
+| v0.1 | 本文档 §1 的全部范围；手动按钮 + 六段式任务书 + 草稿写入 |
+| v0.2 | 配置迁移到 `Config` + schemastery，7 个字段 volatile，非法值激活即报错；插件页由 `client.js` 经 `plugins.bundle.config` 槽自带表单，保存走 `?save=1` Host 代理路由（2026-12-08 起实现，2026-12-09 补齐） |
 | v2.0 | 跨 workspace 交接（workspace picker）、目标 preset 选择、任务书模板自定义 |
-
-预生成（v1.1）的设计约束：只在 `turn/end` 且 `reason.kind === 'completed'` 时触发；并发上限 1；
-用户关掉页面不影响；缓存与手动路径共用，绝不自动建会话或发送。
 
 ## 16. 风险与未决
 
@@ -610,9 +641,9 @@ v1 不导出 `Config`（见「权衡」），`apply(ctx, config)` 直接合并�
 | `ref.ready` 在 Host 离线/慢打开时长时间不 settle | 按钮卡在「打开中」 | **已实现**：`retain` 传 `signal: AbortSignal.timeout(15_000)`，`AbortError` → `errorOpenTimeout`，`finally` 释放 |
 | `openSession` 与 `mainView` retain 的交接窗口 | 草稿短暂无主 | `replaceMain` 先 `retain` 再 `beforeOpen`（`navigation.ts:533-565`），本地引用 `finally` 释放后仍有 `mainView` 持有；实现时实测一次 |
 | list 槽 `register` 的 `label`/`order` 字段形态 | 注册即报错 | **已实测**：`register(def, Component)` 位置参数 + `label` 传函数，按钮正常渲染（attention-hub 同构） |
-| `connectWorkspace` 复用的 blocked 草稿留下空 blank | 多出一个空会话 | 失败时提示用户可删除；不做自动清理（删除会话是写操作，v1 不做） |
+| `connectWorkspace` 复用的 blocked 草稿留下空 blank | 多出一个空会话 | 失败时提示用户可删除；不做自动清理（删除会话是写操作，v0.1 不做） |
 | 连点两次「交接」（`draftMode: append` 复用同一 blank） | 草稿里出现两份任务书 | **已缓解**：`running` 守卫 + `done` 2s 展示窗内禁用；更长时间的重复点击视为用户有意重试 |
-| `readSession` 在超大日志上的耗时/内存 | 首字延迟 | 先测 5k 事件会话；必要时改用 `listEvents` 只取元数据 + `readEvent` 分页（v1.1） |
+| `readSession` 在超大日志上的耗时/内存 | 首字延迟 | 先测 5k 事件会话；必要时改用 `listEvents` 只取元数据 + `readEvent` 分页 |
 | 模型对六节模板的遵从度 | 任务书结构不稳 | **已实现**：`ensureHeadings` 在清洗后补齐缺失小节为「（未提及）」，不把半成品交给用户 |
 | `llm.stream` 在无 agent 上下文时的凭证解析 | 生成失败 | 用当前会话的 provider/model；失败返回 `llm-failed` 并提示用户先在会话里发一条消息 |
 | `turnTail` 的可见性规则 | 按钮出现在不该出现的回合 | **已实现**：`turn.end` + `turn.status === 'closed'` 双重守卫；E2E 第 1 条 |
@@ -620,7 +651,13 @@ v1 不导出 `Config`（见「权衡」），`apply(ctx, config)` 直接合并�
 | 热重载时 `apply` 被再次调用，`ctx.effect` 清理未触发 | 同一路径重复注册 / 旧 handler 残留 | **已实现**：进程级单例 + inject 回调重入时先注销旧路由；注册失败只告警不炸宿主 |
 | `sessionQuery` / `uiWorkspace` 未启用时 `ctx.inject` 永久挂起 | 插件不激活且无提示 | 文档写明依赖；实现时先加一个 5 s 未就绪的控制台告警 |
 | 自定义 `useHandover` hook 的注入与作用域隔离 | 多标签页串状态 | 实现前先做 30 行 spike；不成立就退回组件内 `useSyncExternalStore` + `sessionId` 键 |
-| 原始 config 无表单 | 改配置门槛高 | README 写明；v1.2 迁移 Config |
+| 原始 config 无表单 | 改配置门槛高 | **已解决（v0.2）**：导出 `Config` 并补 `.volatile()`，由插件自带 Client 表单（这版插件页不自动画表单） |
+| 只导出 `Config`、字段却没标 `.volatile()` | settings 的 `volatileForm` 返回 `undefined`，namespace 被静默跳过，**插件页看不到任何配置项**（v0.2 首版实际踩中） | **已修复**：7 个字段全部 `.volatile()`；`schema.test.mjs` 断言每个字段 `meta.volatile === true`；§14 第 11/12 条为验收清单 |
+| 插件页不自动渲染 Host 表单，依赖 `plugins.bundle.config` 槽与 `ctx.configForms` 服务 | 槽名/契约变动、`configForms` 服务缺失或 client bundle 未加载时配置区消失 | 渲染 smoke test（`test/client.test.mjs`，含服务兜底路径）；未就绪时组件给出「配置加载中/不可用」提示；§14 第 11/12 条按两关排查 |
+| volatile 字段保存后被当成普通值用（ref 泄漏进摘要/缓存键/LLM 参数） | 运行期出现 `[object Object]` 或 `cacheKey` 失真 | `resolveConfig` 用 `Symbol.for('cosmokit.volatile.write')` 识别引用并 `.get()`；`handle` 在请求开头拍一次快照 |
+| 本地 `link:` 安装时依赖缺失，或 pnpm junction 不被 Node ESM 展开 | Host 启动报找不到 `@deepseek-ai/schemastery` / `cosmokit` | README 写明本地开发需 `pnpm install`；仓库用 `pnpm-workspace.yaml` 的 `nodeLinker: hoisted`；发布前用 `npm pack` 校验依赖已声明 |
+| `schemastery` 版本与 DSH 运行时漂移 | schema 节点协议或校验语义不一致，表单投影出错 | 精确锁 `3.20.0-alpha.1`；升级 DSH 时同步升级并重跑 schema 测试 |
+| v0.2 校验变严，旧配置越界时插件不再激活 | 升级后插件「消失」 | 错误文案带 `$.字段` 与期望值；README 的配置表标明范围；`resolveConfig` 仍兜底运行期调用 |
 | 生成任务书本身消耗额度 | 用户意外花费 | 仅手动触发；按钮 title 明示「会调用一次模型」；README 与详情页写明 |
 
 ## 17. 附：请求 / 响应样例
@@ -649,3 +686,8 @@ Content-Type: application/json
 ```json
 { "ok": false, "code": "no-model", "message": "No model route recorded in this session and no default selection is available." }
 ```
+
+
+
+
+

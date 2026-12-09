@@ -14,6 +14,10 @@ window.__ModuleLoader__.load({
 
     const NS = 'dsh-handover'
     const ENDPOINT = '/dsh-handover/generate'
+    // Writes go through the plugin's own route: the settings RPC reply is lost on
+    // the way back to this component on the desktop build, which leaves the form
+    // spinning forever. The route runs the same `settings.mutate` host-side.
+    const SAVE_ENDPOINT = '/dsh-handover/generate?save=1'
     const CLIENT_TIMEOUT_MS = 120 * 1000
     const RETAIN_TIMEOUT_MS = 15 * 1000
     const DONE_RESET_MS = 2 * 1000
@@ -48,6 +52,31 @@ window.__ModuleLoader__.load({
       errorServer: 'Host 内部错误',
       errorTooLarge: '请求过大',
       errorNetwork: '连不上 Host',
+      cfgTitle: '交接设置',
+      cfgIntro: '保存后下一次生成立即生效，无需重启插件。',
+      cfgUnavailable: '当前没有可编辑的配置',
+      cfgLoading: '配置加载中',
+      cfgReadOnly: '当前部署的配置不能在这里修改',
+      cfgSave: '保存',
+      cfgSaving: '保存中…',
+      cfgSaved: '已保存',
+  cfgTimeout: '保存超时：Host 没有响应。请重启 DSH 后再试（诊断日志已写进插件目录）。',
+      cfgFailed: '保存失败，请检查后重试',
+      cfgInvalid: '有字段不合法',
+      cfgWindowTurns: '折叠回合数',
+      cfgWindowTurnsHint: '向前折叠多少个完整回合（1–100）',
+      cfgMaxDigestChars: '素材字符上限',
+      cfgMaxDigestCharsHint: '拼给模型的素材文本预算（1000–200000）',
+      cfgMaxOutputTokens: '输出 token 上限',
+      cfgMaxOutputTokensHint: '任务书输出上限，含推理 token（256–200000）',
+      cfgTimeoutMs: '生成超时（ms）',
+      cfgTimeoutMsHint: '单次生成的墙钟上限（1000–600000）',
+      cfgMaxBodyBytes: '请求体上限（字节）',
+      cfgMaxBodyBytesHint: '生成接口接受的 body 大小（1024–1048576）',
+      cfgDraftMode: '草稿冲突处理',
+      cfgDraftModeHint: '新会话已有草稿时：append 追加、replace 替换、keep 保留并停下',
+      cfgLanguage: '任务书语言',
+      cfgLanguageHint: 'auto 跟随对话，或强制 zh / en',
     }
 
     const EN = {
@@ -80,6 +109,31 @@ window.__ModuleLoader__.load({
       errorServer: 'Internal host error',
       errorTooLarge: 'Request too large',
       errorNetwork: 'Host unreachable',
+      cfgTitle: 'Handover settings',
+      cfgIntro: 'Saved values apply to the next generation; no restart needed.',
+      cfgUnavailable: 'No editable configuration here',
+      cfgLoading: 'Loading configuration',
+      cfgReadOnly: 'This deployment stores configuration read-only',
+      cfgSave: 'Save',
+      cfgSaving: 'Saving…',
+      cfgSaved: 'Saved',
+  cfgTimeout: 'Save timed out: the Host did not answer. Restart DSH and try again (a diagnostic log was written).',
+      cfgFailed: 'Save failed; check the values and try again',
+      cfgInvalid: 'Some fields are invalid',
+      cfgWindowTurns: 'Turns to fold',
+      cfgWindowTurnsHint: 'How many complete turns to fold (1–100)',
+      cfgMaxDigestChars: 'Digest character cap',
+      cfgMaxDigestCharsHint: 'Text budget for the digest (1000–200000)',
+      cfgMaxOutputTokens: 'Output token cap',
+      cfgMaxOutputTokensHint: 'Brief output cap, reasoning included (256–200000)',
+      cfgTimeoutMs: 'Generation timeout (ms)',
+      cfgTimeoutMsHint: 'Wall-clock limit per generation (1000–600000)',
+      cfgMaxBodyBytes: 'Request body cap (bytes)',
+      cfgMaxBodyBytesHint: 'Accepted body size (1024–1048576)',
+      cfgDraftMode: 'Draft conflict',
+      cfgDraftModeHint: 'When the new session already has a draft: append, replace, or keep',
+      cfgLanguage: 'Brief language',
+      cfgLanguageHint: 'auto follows the conversation, or force zh / en',
     }
 
     /** 服务端 code → 文案 key；未知 code 落到按状态码猜。 */
@@ -152,6 +206,200 @@ window.__ModuleLoader__.load({
       if (Array.isArray(snapshot)) return snapshot
       if (Array.isArray(snapshot?.items)) return snapshot.items
       return []
+    }
+
+    // ------------------------------------------------------------------
+    // 插件页配置表单
+    //
+    // 这版 DSH 的插件页不会自动把 Host 的 Config schema 画成表单：bundle 页只画
+    // 通过 `plugins.bundle.config` 槽注册进来的组件，表单控件和保存动作都由插件
+    // 自己提供（页面把 `form.state` / `form.mutate` 当 props 传进来）。
+    // 保存走 volatile 字段，Host 会把新值写进运行中插件的 config 引用，不重启。
+    // ------------------------------------------------------------------
+
+    const CONFIG_FIELDS = [
+      { key: 'windowTurns', kind: 'number', min: 1, max: 100, step: 1 },
+      { key: 'maxDigestChars', kind: 'number', min: 1000, max: 200000, step: 1 },
+      { key: 'maxOutputTokens', kind: 'number', min: 256, max: 200000, step: 1 },
+      { key: 'timeoutMs', kind: 'number', min: 1000, max: 600000, step: 1 },
+      { key: 'maxBodyBytes', kind: 'number', min: 1024, max: 1048576, step: 1 },
+      { key: 'draftMode', kind: 'select', options: ['append', 'replace', 'keep'] },
+      { key: 'language', kind: 'select', options: ['auto', 'zh', 'en'] },
+    ]
+
+    const cfgLabelStyle = { fontSize: 13, color: 'var(--dsw-alias-label-primary, #1f2329)' }
+    const cfgHintStyle = { fontSize: 12, color: 'var(--dsw-alias-label-tertiary, #8a8f99)', marginTop: 2 }
+    const cfgInputStyle = {
+      width: '100%',
+      maxWidth: 320,
+      boxSizing: 'border-box',
+      fontSize: 13,
+      lineHeight: '20px',
+      padding: '4px 8px',
+      borderRadius: 6,
+      border: '1px solid var(--dsw-alias-border-secondary, #d0d5dd)',
+      background: 'var(--dsw-alias-bg-primary, #fff)',
+      color: 'var(--dsw-alias-label-primary, #1f2329)',
+    }
+    const cfgRowStyle = { display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 12 }
+    const cfgNoteStyle = { fontSize: 12, color: 'var(--dsw-alias-label-secondary, #6b6b6b)' }
+
+    function cfgMessage(key) {
+      return React.createElement('div', { style: cfgNoteStyle }, text(key))
+    }
+
+    function HandoverConfig(props) {
+      const ownerForm = props?.form
+      // bundle 页只传 `view`；配置表单由插件自己向 settings 的 configForms 服务要。
+      // 用 reflect 读而不是 declare inject：settings client 不在时也不阻断按钮注册。
+      const configForms = host.ctx?.reflect?.get?.('configForms', false)
+      const controller = ownerForm === undefined && typeof configForms?.get === 'function'
+        ? configForms.get(NS)
+        : null
+      const [, bump] = useState(0)
+      const [phase, setPhase] = useState('idle')
+      const [invalid, setInvalid] = useState(null)
+      // The save route answers with the namespace's fresh value + revision, so the
+      // form shows what the host actually stored instead of what was typed.
+      const [remote, setRemote] = useState(null)
+
+      useEffect(() => {
+        if (typeof controller?.subscribe !== 'function') return undefined
+        return controller.subscribe(() => bump((count) => count + 1))
+      }, [controller])
+
+      const state = ownerForm?.state ?? controller?.getSnapshot?.()
+      const mutate = ownerForm?.mutate
+        ?? (controller ? (ops, revision) => controller.mutate(ops, revision) : null)
+
+      if (props?.view !== 'page') return null
+      if (!state) return cfgMessage('cfgUnavailable')
+      if (state.status === 'loading') return cfgMessage('cfgLoading')
+      if (state.status !== 'ready') return cfgMessage('cfgUnavailable')
+
+      const values = remote?.value ?? state.value ?? {}
+      const revision = remote?.revision ?? state.revision
+      const readOnly = state.writable !== true
+      const busy = phase === 'saving'
+      const disabled = readOnly || busy
+
+      async function submit(event) {
+        event.preventDefault()
+        if (disabled) return
+        const data = new FormData(event.currentTarget)
+        const ops = []
+        for (const field of CONFIG_FIELDS) {
+          const raw = data.get(field.key)
+          if (typeof raw !== 'string') continue
+          if (field.kind === 'number') {
+            const value = Number(raw)
+            if (!Number.isInteger(value) || value < field.min || value > field.max) {
+              setInvalid(field.key)
+              setPhase('invalid')
+              return
+            }
+            ops.push({ op: 'set', path: [field.key], value })
+          } else {
+            ops.push({ op: 'set', path: [field.key], value: raw })
+          }
+        }
+        setInvalid(null)
+        setPhase('saving')
+        const abort = new AbortController()
+        const timer = setTimeout(() => abort.abort(), 30_000)
+        try {
+          const response = await fetch(SAVE_ENDPOINT, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ops, expectedRevision: revision }),
+            signal: abort.signal,
+          })
+          // A host without the save route falls back to the platform form.
+          if (response.status === 404 && typeof mutate === 'function') {
+            const accepted = await mutate(ops, revision)
+            setPhase(accepted ? 'saved' : 'failed')
+            return
+          }
+          const result = await response.json().catch(() => ({}))
+          if (result?.ok === true) {
+            setRemote({
+              revision: typeof result.revision === 'number' ? result.revision : revision,
+              value: result.value !== null && typeof result.value === 'object' ? result.value : values,
+            })
+            setPhase('saved')
+          } else if (result?.code === 'stale-revision') {
+            setPhase('invalid')
+          } else {
+            setPhase('failed')
+          }
+        } catch (error) {
+          setPhase('timeout')
+        } finally {
+          clearTimeout(timer)
+        }
+      }
+
+      const rows = CONFIG_FIELDS.map((field) => {
+        const value = values[field.key]
+        const control = field.kind === 'select'
+          ? React.createElement(
+            'select',
+            { name: field.key, defaultValue: value == null ? '' : String(value), disabled, style: cfgInputStyle },
+            field.options.map((option) => React.createElement(
+              'option',
+              { key: option, value: option },
+              option,
+            )),
+          )
+          : React.createElement('input', {
+            type: 'number',
+            name: field.key,
+            defaultValue: value == null ? '' : String(value),
+            min: field.min,
+            max: field.max,
+            step: field.step,
+            disabled,
+            style: cfgInputStyle,
+          })
+        const bad = invalid === field.key
+        return React.createElement(
+          'label',
+          { key: field.key, style: cfgRowStyle },
+          React.createElement('span', { style: bad ? { ...cfgLabelStyle, color: 'var(--dsw-alias-label-warning, #b45309)' } : cfgLabelStyle }, text(`cfg${field.key[0].toUpperCase()}${field.key.slice(1)}`)),
+          control,
+          React.createElement('span', { style: cfgHintStyle }, text(`cfg${field.key[0].toUpperCase()}${field.key.slice(1)}Hint`)),
+        )
+      })
+
+      const note = phase === 'saved'
+        ? text('cfgSaved')
+        : phase === 'failed'
+          ? text('cfgFailed')
+          : phase === 'timeout'
+            ? text('cfgTimeout')
+            : phase === 'invalid'
+              ? text('cfgInvalid')
+              : null
+
+      return React.createElement(
+        'form',
+        { key: String(revision ?? 0), onSubmit: submit, style: { marginTop: 12 } },
+        React.createElement('div', { style: { ...cfgLabelStyle, fontWeight: 600, marginBottom: 4 } }, text('cfgTitle')),
+        React.createElement('div', { style: { ...cfgHintStyle, marginBottom: 12 } }, text('cfgIntro')),
+        ...rows,
+        React.createElement(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 12 } },
+          React.createElement(
+            'button',
+            { type: 'submit', disabled, style: { fontSize: 12, lineHeight: '20px', padding: '2px 12px', borderRadius: 6, border: '1px solid var(--dsw-alias-border-secondary, #d0d5dd)', background: 'var(--dsw-alias-bg-secondary, #f5f6f8)', color: 'inherit', cursor: disabled ? 'default' : 'pointer' } },
+            busy ? text('cfgSaving') : text('cfgSave'),
+          ),
+          note === null ? null : React.createElement('span', { style: cfgNoteStyle }, note),
+        ),
+        readOnly ? React.createElement('div', { style: { ...cfgNoteStyle, marginTop: 8 } }, text('cfgReadOnly')) : null,
+      )
     }
 
     // ------------------------------------------------------------------
@@ -388,6 +636,17 @@ window.__ModuleLoader__.load({
         ),
       ))
 
+      // 插件页不自动渲染配置；把表单注册到 bundle 页的配置槽。
+      keep(ctx.slots.inject('plugins.bundle.config', () =>
+        ctx.slots.register(
+          {
+            name: 'plugins.bundle.config',
+            key: NS,
+          },
+          HandoverConfig,
+        ),
+      ))
+
       if (typeof ctx.effect === 'function') {
         ctx.effect(() => () => {
           host.ctx = null
@@ -407,3 +666,7 @@ window.__ModuleLoader__.load({
     return { inject: ['slots', 'uiWorkspace', 'locale', 'sessions', 'conversation'], apply }
   },
 })
+
+
+
+

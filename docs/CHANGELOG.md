@@ -1,0 +1,31 @@
+# CHANGELOG
+
+## v0.2.0 — 2026-12-09（配置迁移到 schemastery、插件页可编辑、locale 补齐与 MIT）
+
+### 配置与表单
+
+- **配置从原始对象迁到 schemastery `Config`**（`index.js` 导出，由 Cordis 在激活时校验并补默认值）；7 个字段全部 `.volatile()`：DSH settings 的 `volatileForm()` 只保留 volatile 字段，一个都没有时整个 namespace 被静默跳过，插件页也就没有配置入口。
+- **严格校验**：越界、小数、未知枚举值在激活时报 `ValidationError`（文案带 `$.字段` 路径，如 `$.windowTurns expected number >= 1 but got 0`），不再静默回退默认值；每次请求开头用 `resolveConfig` 拍快照并解包 volatile 引用，保存只影响之后的请求。
+- **插件页配置表单**：这版 DSH 不会自动把 Host schema 画成表单，改由 `client.js` 向 `plugins.bundle.config` 槽注册 `HandoverConfig`（key = 包名）；保存 POST 到 `/dsh-handover/generate?save=1`，Host 调 `settings.mutate` 后把 `value`/`revision` 回传——绕开桌面端 settings RPC 响应回不到插件组件、页面卡「保存中」的问题。
+- **本地 link 安装**：`pnpm-workspace.yaml` 设 `nodeLinker: hoisted`（pnpm 11 不读项目 `.npmrc` 的 node-linker），否则 bundled Node 24 的 ESM 不展开 pnpm junction，报 `Cannot find package '@deepseek-ai/cosmokit'`；README 补「先 `pnpm install`」的说明。
+
+### locale 与许可
+
+- 新增 `locale/{zh,en}.json`（插件页标题/描述）与 `test/locale.test.mjs`：守卫 `exports`/`files` 声明、标题描述非空、中英标题确实不同、`meta.detail` 指向的文件存在。
+- `client.js` 里残留的中文文案接入 `locale.register`（按钮、错误原因、取消/打开超时等）。
+- 加 MIT `LICENSE`，`package.json` 补 `license` 与 `repository`。
+
+### 测试
+
+- 新增 `test/schema.test.mjs`（10 例：`Config` 是 schemastery/standard schema、每个字段 `meta.volatile === true`、补默认、越界/小数/枚举拒绝、`resolveConfig` 接受普通值与引用、表单投影的 default/min/max/step/description/枚举项、`simplify` 只留非默认）。
+- `host-route.test.mjs` 扩到保存代理（`?save=1`：应用 ops、revision 冲突、未知字段、非 set 操作、settings 服务缺失）与 `describe`；`client.test.mjs` 扩到配置页渲染与 `configForms` 兜底。
+- 共 78 例（8 个文件）。
+
+## v0.1.0 — 2026-12-08（首个版本：手动「交接」+ 六段式任务书 + 草稿写入）
+
+- **Host**：`POST /dsh-handover/generate` 精确路由（`auth: 'required'`）；`sessionQuery.readSession` → `foldEvents` → `llm.stream` → `{ prompt, model, stats }`。单飞（同 key 复用 Promise）、成功缓存 5 分钟/50 条、生成超时 90 s、客户端断开即 abort、错误码映射（400/404/405/415/422/429/502/503/504）。
+- **摘要**（`lib/digest.mjs`）：取最近 `windowTurns`（12）个完整回合；`tool/result` 按 `callId` 归并（并行乱序也对得上），`reasoning` 丢弃，游离事件计入统计；总预算 `maxDigestChars`（30000），超限先丢最早整轮，任何截断都留「（已省略…）」标记。
+- **提示词**（`lib/prompt.mjs`）：system prompt 含六段式模板（目标 / 已完成 / 未完成 / 关键文件与位置 / 约束与偏好 / 验收标准）；缺段由 `ensureHeadings` 补「（未提及）」，只补标题不改正文；命中 max-tokens 一律 502 `output-truncated`，不把半截任务书交给用户。
+- **Client**：回合尾部「交接」按钮，六态状态机（`idle` / `loading` / `done` / `kept` / `error`）；`connectWorkspace` 复用/新建 blank → 自己 `retain` 拿 binding → `requestDraftInitialization` 三态（`applied` / `preserved` / `blocked`）→ 只有 `applied` 才 `openSession` 导航；不自动发送、不继承 preset。
+- **配置** 7 键：`windowTurns` 12、`maxDigestChars` 30000、`maxOutputTokens` 8192、`timeoutMs` 90000、`maxBodyBytes` 65536、`draftMode` append、`language` auto。
+- **测试** 6 个文件（digest / prompt / route / config / host-route / client）。

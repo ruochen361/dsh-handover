@@ -1,9 +1,12 @@
 # dsh-handover
 
 [![npm version](https://img.shields.io/npm/v/dsh-handover?color=cb3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/dsh-handover)
-[![dsh](https://img.shields.io/badge/dsh-%E2%89%A50.2.3--alpha.2-5b6ee1)](#安装)
+[![npm downloads](https://img.shields.io/npm/dm/dsh-handover?color=cb3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/dsh-handover)
+[![dsh](https://img.shields.io/badge/dsh-0.2.3--alpha.2%20~%200.2.x-4D6BFE)](#安装)
 [![dshfind](https://dshfind.com/api/badge/ruochen361/dsh-handover?lang=zh)](https://dshfind.com/zh/plugins/ruochen361/dsh-handover?ref=badge)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+
+![一轮对话结束后点「交接」，六段任务书以草稿形式开在新会话，不自动发送](docs/preview.svg)
 
 **把一轮对话压成一份自包含的任务书，在新会话里以草稿形式开出。**
 

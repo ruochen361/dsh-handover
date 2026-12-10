@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" fill="none">
+  <!-- dsh-handover: a conversation turn folded into a six-section task brief draft -->
+  <!-- transformation arrow -->
+  <path d="M244 150 C 264 136 292 136 304 150" stroke="#4D6BFE" stroke-width="2.5" stroke-dasharray="5 4" stroke-linecap="round"/>
+  <path d="M304 144 L312 150 L304 156 Z" fill="#4D6BFE"/>
+  <!-- floating document + six section dots -->
+  <path d="M276 112 h12 l4 4 v16 h-16 z" stroke="#8B949E" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M288 112 v4 h4" stroke="#8B949E" stroke-width="1.5"/>
+  <path d="M280 122 h8 M280 126 h6" stroke="#6E7681" stroke-width="1.5" stroke-linecap="round"/>
+  <circle cx="297" cy="118" r="2" fill="#4D6BFE"/>
+  <circle cx="303" cy="118" r="2" fill="#4D6BFE"/>
+  <circle cx="309" cy="118" r="2" fill="#4D6BFE"/>
+  <circle cx="297" cy="126" r="2" fill="#4D6BFE"/>
+  <circle cx="303" cy="126" r="2" fill="#4D6BFE"/>
+  <circle cx="309" cy="126" r="2" fill="#4D6BFE"/>
+
+  <!-- A: original conversation -->
+  <rect x="32" y="56" width="240" height="192" rx="12" stroke="#8B949E" stroke-width="2"/>
+  <circle cx="46" cy="70" r="3" fill="#6E7681"/>
+  <circle cx="58" cy="70" r="3" fill="#6E7681"/>
+  <circle cx="70" cy="70" r="3" fill="#6E7681"/>
+  <rect x="88" y="67" width="72" height="6" rx="3" fill="#8B949E"/>
+  <path d="M32 84 H272" stroke="#8B949E" stroke-width="1" stroke-opacity="0.55"/>
+  <rect x="150" y="96" width="106" height="24" rx="8" fill="#8B949E" fill-opacity="0.10"/>
+  <rect x="160" y="105" width="70" height="5" rx="2.5" fill="#6E7681"/>
+  <rect x="48" y="100" width="84" height="5" rx="2.5" fill="#8B949E"/>
+  <rect x="48" y="114" width="94" height="5" rx="2.5" fill="#8B949E"/>
+  <rect x="48" y="128" width="70" height="5" rx="2.5" fill="#6E7681"/>
+  <path d="M48 150 H256" stroke="#8B949E" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <rect x="150" y="140" width="40" height="5" rx="2.5" fill="#6E7681"/>
+  <rect x="180" y="204" width="76" height="28" rx="8" fill="#4D6BFE"/>
+  <rect x="189" y="209" width="15" height="12" rx="2" stroke="#FFFFFF" stroke-width="1.5"/>
+  <rect x="193" y="213" width="15" height="12" rx="2" fill="#4D6BFE" stroke="#FFFFFF" stroke-width="1.5"/>
+  <path d="M214 218 H238 M232 212 L238 218 L232 224" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- C: new conversation with draft -->
+  <rect x="312" y="48" width="296" height="204" rx="14" stroke="#8B949E" stroke-width="2"/>
+  <circle cx="326" cy="62" r="3" fill="#6E7681"/>
+  <circle cx="338" cy="62" r="3" fill="#6E7681"/>
+  <circle cx="350" cy="62" r="3" fill="#6E7681"/>
+  <rect x="368" y="59" width="76" height="6" rx="3" fill="#8B949E"/>
+  <path d="M312 76 H608" stroke="#8B949E" stroke-width="1" stroke-opacity="0.55"/>
+  <rect x="328" y="92" width="264" height="132" rx="8" stroke="#8B949E" stroke-width="1.5" stroke-dasharray="6 5"/>
+  <rect x="340" y="102" width="240" height="96" rx="8" fill="#4D6BFE" fill-opacity="0.06" stroke="#4D6BFE" stroke-opacity="0.35" stroke-width="1.5"/>
+
+  <rect x="350" y="110" width="10" height="10" rx="2" fill="#4D6BFE" fill-opacity="0.55"/>
+  <rect x="368" y="111" width="48" height="6" rx="3" fill="#8B949E"/>
+  <rect x="424" y="111" width="126" height="6" rx="3" fill="#6E7681"/>
+  <rect x="350" y="125" width="10" height="10" rx="2" fill="#4D6BFE" fill-opacity="0.55"/>
+  <rect x="368" y="126" width="48" height="6" rx="3" fill="#8B949E"/>
+  <rect x="424" y="126" width="104" height="6" rx="3" fill="#6E7681"/>
+  <rect x="350" y="140" width="10" height="10" rx="2" fill="#4D6BFE" fill-opacity="0.55"/>
+  <rect x="368" y="141" width="48" height="6" rx="3" fill="#8B949E"/>
+  <rect x="424" y="141" width="136" height="6" rx="3" fill="#6E7681"/>
+  <rect x="350" y="155" width="10" height="10" rx="2" fill="#4D6BFE" fill-opacity="0.55"/>
+  <rect x="368" y="156" width="48" height="6" rx="3" fill="#8B949E"/>
+  <rect x="424" y="156" width="92" height="6" rx="3" fill="#6E7681"/>
+  <rect x="350" y="170" width="10" height="10" rx="2" fill="#4D6BFE" fill-opacity="0.55"/>
+  <rect x="368" y="171" width="48" height="6" rx="3" fill="#8B949E"/>
+  <rect x="424" y="171" width="118" height="6" rx="3" fill="#6E7681"/>
+  <rect x="350" y="185" width="10" height="10" rx="2" fill="#4D6BFE" fill-opacity="0.55"/>
+  <rect x="368" y="186" width="48" height="6" rx="3" fill="#8B949E"/>
+  <rect x="424" y="186" width="108" height="6" rx="3" fill="#6E7681"/>
+
+  <circle cx="566" cy="210" r="10" stroke="#8B949E" stroke-width="2"/>
+  <path d="M561 210 H571 M568 206 L571 210 L568 214" stroke="#8B949E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M558 218 L574 202" stroke="#CF222E" stroke-opacity="0.4" stroke-width="2.5" stroke-linecap="round"/>
+  <rect x="340" y="234" width="140" height="6" rx="3" fill="#6E7681"/>
+
+  <!-- original conversation stays untouched -->
+  <rect x="36" y="254" width="12" height="10" rx="2" stroke="#6E7681" stroke-width="1.5"/>
+  <circle cx="42" cy="258" r="1.5" fill="#6E7681"/>
+  <path d="M42 259 v2.5" stroke="#6E7681" stroke-width="1.5" stroke-linecap="round"/>
+  <rect x="56" y="257" width="52" height="5" rx="2.5" fill="#6E7681"/>
+</svg>

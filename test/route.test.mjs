@@ -12,6 +12,7 @@ test('accepts a minimal valid body', () => {
     ok: true,
     sessionId: 'session-42',
     endSeq: undefined,
+    windowTurns: undefined,
   })
 })
 
@@ -20,7 +21,18 @@ test('accepts and trims an endSeq', () => {
     ok: true,
     sessionId: 'session-42',
     endSeq: 1234,
+    windowTurns: undefined,
   })
+})
+
+test('accepts an in-range windowTurns override', () => {
+  assert.deepEqual(validateGenerateBody({ sessionId: 's', windowTurns: 1 }), {
+    ok: true,
+    sessionId: 's',
+    endSeq: undefined,
+    windowTurns: 1,
+  })
+  assert.equal(validateGenerateBody({ sessionId: 's', windowTurns: 100 }).windowTurns, 100)
 })
 
 test('rejects non-object bodies and bad session ids', () => {
@@ -37,6 +49,12 @@ test('rejects non-object bodies and bad session ids', () => {
 test('rejects malformed endSeq values', () => {
   for (const endSeq of [-1, 1.5, '12', null, Number.NaN]) {
     assert.equal(validateGenerateBody({ sessionId: 's', endSeq }).code, 'bad-request')
+  }
+})
+
+test('rejects out-of-range or non-integer windowTurns values', () => {
+  for (const windowTurns of [0, 101, 1.5, '12', null, Number.NaN]) {
+    assert.equal(validateGenerateBody({ sessionId: 's', windowTurns }).code, 'bad-request')
   }
 })
 

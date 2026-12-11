@@ -1,12 +1,12 @@
 # dsh-handover · 设计文档
 
-> 版本 0.2.0 · 2026-12-07（2026-12-08 实现 v0.1：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过；同日实现 v0.2：配置迁移到 `Config` + schemastery schema，7 个字段补 `.volatile()`，非法值在激活时报错；2026-12-09 补齐：这版插件页不自动画表单，由 `client.js` 通过 `plugins.bundle.config` 槽自带配置表单；保存走插件自己的 `?save=1` 路由——桌面端 settings RPC 的响应回不到插件组件，直连 `form.mutate` 会永远停在“保存中”；78 项测试通过）
+> 版本 0.3.0 · 2026-12-11（2026-12-08 实现 v0.1：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过；同日实现 v0.2：配置迁移到 `Config` + schemastery schema，7 个字段补 `.volatile()`，非法值在激活时报错；2026-12-09 补齐：这版插件页不自动画表单，由 `client.js` 通过 `plugins.bundle.config` 槽自带配置表单；保存走插件自己的 `?save=1` 路由——桌面端 settings RPC 的响应回不到插件组件，直连 `form.mutate` 会永远停在“保存中”；2026-12-11 增加点击交接时的轮数选择弹窗与可选 `windowTurns` 请求覆盖；83 项测试通过）
 > 目标运行时：DSH `0.2.3-alpha.2`（`cordis_inspect` Runtime 实测）
-> 状态：v0.1 / v0.2 已实现（零构建 ESM bundle，`index.js` / `client.js` / `lib/`），78 项测试全绿；配置表单已通过 Host 投影 + Client 渲染 smoke 测试，保存路径为 Host 代理路由，按 §14 清单实测通过
+> 状态：v0.1 / v0.2 / v0.3 已实现（零构建 ESM bundle，`index.js` / `client.js` / `lib/`），83 项测试全绿；配置表单已通过 Host 投影 + Client 渲染 smoke 测试，保存路径为 Host 代理路由，按 §14 清单实测通过
 
 ## 1. 结论先行
 
-用户在某轮结束后点一下「交接」，Host 读出该会话截至这一轮的持久事件，折叠成一份有预算上限的素材，
+用户在某轮结束后点一下「交接」，先选好折叠最近几轮，Host 读出该会话截至这一轮的持久事件，折叠成一份有预算上限的素材，
 调用 `ctx.llm.stream` 生成六段式任务书；Client 先 `connectWorkspace` 复用/新建 blank，再把任务书写进它的**输入框草稿**并导航过去——不发送，用户自己改、自己换模型、自己决定发不发。
 
 v0.1 范围（必须全部做到）：
@@ -46,9 +46,12 @@ v0.1 范围（必须全部做到）：
 已完成回合
    │  点击回合尾部的「交接」
    ▼
-[按钮: 生成中 3s…] ──POST /dsh-handover/generate──▶ Host
+[弹窗：交接最近几轮？] ──取消 / Esc──▶ 关闭弹窗，不调用模型
+   │  预设 1 / 3 / 5 / 10 / 20 / 全部（>100 时显示「最近 100 轮」），或输入 1–100；留空 = 配置默认
+   ▼
+[按钮: 生成中 3s…] ──POST /dsh-handover/generate { sessionId, endSeq, windowTurns? }──▶ Host
                                                     │ 1. sessionQuery.readSession(id)
-                                                    │ 2. 截断到 endSeq，折叠素材
+                                                    │ 2. 截断到 endSeq，按生效的 windowTurns 折叠素材
                                                     │ 3. llm.stream(六段式任务书)
                                                     ▼
                                             { ok, prompt, model, stats }
@@ -69,6 +72,7 @@ ctx.uiWorkspace.openSession(newSessionId)         // 只有写入成功才导航
 失败路径：
 
 - 生成失败 → 按钮原地显示「生成失败 · 重试」，不导航、不建会话。
+- 弹窗输入不是 1–100 的整数 → 行内提示，不关闭、不调用模型；留空则沿用配置。
 - 用户离开页面 / 切换会话 → Client abort 请求；Host 收到连接关闭后 abort `llm.stream`。
 - 目标 workspace 没有 blank 会话 → `connectWorkspace` 新建一个（Host 侧行为，插件不关心）。
 - 已有草稿 → 按配置 `append`（默认）/ `replace` / `keep`，见 §10.4；`keep` 且已有草稿时警告并停在原会话。
@@ -191,7 +195,8 @@ export function apply(ctx, config) {
 3. 读体上限 `cfg.maxBodyBytes`（默认 64 KiB）、等待上限 10 s（复用 attention-hub 的 `readJsonBody` 思路：超限/超时/坏 JSON 一律 400）；代码里不再有硬编码的 `64 * 1024`。
 4. `sessionId`：非空字符串，长度 ≤ 200，拒绝控制字符。
 5. `endSeq`：可选，非负整数；缺省表示「到日志末尾」。
-6. 不认识的字段忽略（向前兼容），但对象必须是普通 JSON object。
+6. `windowTurns`：可选，1–100 的整数；有值时覆盖本次折叠窗口，缺省走配置。范围与 `LIMITS.windowTurns` 同源，越界/小数/字符串一律 400 `bad-request`。
+7. 不认识的字段忽略（向前兼容），但对象必须是普通 JSON object。
 
 ### 7.3 读取与截断
 
@@ -249,7 +254,7 @@ for await (const chunk of stream) {
 | 机制 | 规则 |
 |---|---|
 | 同键单飞 | `sessionId:cut:生效配置` 相同且仍在飞 → 复用同一个 Promise，避免双击重复计费；owner 被取消时等待者收 503 `cancelled`，不会挂到客户端超时 |
-| 成功缓存 | 结果保留 5 分钟，最多 50 条；key 含 `draftMode/language/windowTurns/maxDigestChars/maxOutputTokens/timeoutMs`，改配置不会读到旧产物；失败不缓存 |
+| 成功缓存 | 结果保留 5 分钟，最多 50 条；key 含**生效后**的 `draftMode/language/windowTurns/maxDigestChars/maxOutputTokens/timeoutMs`（含请求覆盖的 `windowTurns`），改配置或换轮数不会读到旧产物；失败不缓存 |
 | 生成超时 | 默认 90 s（`timeoutMs`），到点 abort → 504 |
 | 客户端断开 | `req.on('close')` / `res.on('close')`（`writableEnded` 为假时）→ abort `llm.stream` |
 | 并发上限 | 同一 session 同时只允许一个不同 `endSeq` 的生成；超出 → 429 `busy`（简单、够用） |
@@ -275,7 +280,7 @@ for await (const chunk of stream) {
 
 ### 8.1 输入窗口
 
-- 以 `endSeq` 所在的 `turn/end` 为最后一轮，向前取 `windowTurns`（默认 12）个**完整回合**。
+- 以 `endSeq` 所在的 `turn/end` 为最后一轮，向前取 `windowTurns` 个**完整回合**：默认取配置值 12，请求带了 `windowTurns` 时以请求值为准（`foldEvents` 只看到合并后的普通配置快照）。
 - 只统计 `turn/start` 之后、`turn/end` 之前的事件；游离事件（无 turn 归属）丢弃并在 stats 里计数。
 
 ### 8.2 逐事件折叠
@@ -409,6 +414,7 @@ function HandoverButton({ turn, seq, sessionId }) { … }
 ```
 
 - 只在 `turn.end` 存在、且 `turn.status`（若有这个字段）为 `closed` 时渲染；否则返回 `null`。`status` 缺失时按旧行为只看 `turn.end`，避免平台没暴露该字段时按钮消失。
+- 点击按钮先打开轮数选择弹窗：预设 1 / 3 / 5 / 10 / 20，以及「全部 · N」（N 不在这组预设里时显示）与「跟随设置」；也可直接输入 1–100。`N = turn.turn`（当前完整回合数，超过 100 时按 100 处理）；N ≤ 100 时「全部」就是全部，N > 100 时按钮改为「最近 100 轮」并提示单次上限，避免把上限说成全部。请求轮数超过实际可用轮数时由 Host 自然折叠实际可用的部分。留空表示**不传** `windowTurns`，Host 用插件设置里的默认值。确认前不发起请求；Esc、点遮罩或「取消」关闭。
 - 请求：
 
   ```js
@@ -416,7 +422,11 @@ function HandoverButton({ turn, seq, sessionId }) { … }
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     credentials: 'same-origin',
-    body: JSON.stringify({ sessionId, endSeq: turn.end?.seq ?? seq }),
+    body: JSON.stringify({
+      sessionId,
+      endSeq: turn.end?.seq ?? seq,
+      ...(turns === undefined ? {} : { windowTurns: turns }),
+    }),
     signal,
   })
   ```
@@ -443,6 +453,12 @@ function HandoverButton({ turn, seq, sessionId }) { … }
     facets: { conversation: true },
     signal: AbortSignal.timeout(15_000), // Host 不可达时 ready 不会永远挂住
   })
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    ref.release()
+  }
   try {
     await ref.ready
     const result = ctx.conversation.input.requestDraftInitialization(ref.binding, {
@@ -455,16 +471,17 @@ function HandoverButton({ turn, seq, sessionId }) { … }
       setState('kept')
       return
     }
-    // 4) 只有草稿真的写入（applied）后才切换；openSession 会以 mainView 再 retain 一次，
-    //    finally 释放本地引用不影响新会话。
+    // 4) 只有草稿真的写入（applied）后才切换；先释放 handover 的 retain，
+    //    openSession 会以 mainView 再 retain 一次。
+    release()
     ctx.uiWorkspace.openSession(newId)
   } finally {
-    ref.release()
+    release()
   }
   ```
 
 - **不继承 preset**：`connectWorkspace(wsId)` 不传 `agentPreset`，新会话回到 Host 默认 preset（v0.1 明确不做继承）。
-- **`binding` 必须自己 retain**：`connectWorkspace` 只调 `sessions.create` 建 Host 会话、不保留（`navigation.ts:217-219`），因此 `ctx.sessions.binding(newId)` 会是 `undefined`。上面代码用 `sessions.retain(...)` 借 binding，`await ref.ready` 把打开失败变成真实 reject（映射 `failed`），`finally` 释放本地引用；`openSession` 空切换成功后由 `mainView` 继续保留，草稿不丢。`retain` 对 `source` 是透传（`service.ts:306-320`），`SessionReferenceSourceMap` 仅预置 `controllerOperation`/`gateway`，v0.1 用 `'handover'` 只影响 `retainedBy` 统计，不会报错。
+- **`binding` 必须自己 retain**：`connectWorkspace` 只调 `sessions.create` 建 Host 会话、不保留（`navigation.ts:217-219`），因此 `ctx.sessions.binding(newId)` 会是 `undefined`。上面代码用 `sessions.retain(...)` 借 binding，`await ref.ready` 把打开失败变成真实 reject（映射 `failed`）；写入草稿后先用 `released` 标志释放本地引用，再 `openSession`，空切换成功后由 `mainView` 继续保留，草稿不丢，异常路径由 `finally` 兜底释放。`retain` 对 `source` 是透传（`service.ts:306-320`），`SessionReferenceSourceMap` 仅预置 `controllerOperation`/`gateway`，v0.1 用 `'handover'` 只影响 `retainedBy` 统计，不会报错。
 - `connectWorkspace` 复用 workspace 里第一个 blank（没有 `agentPreset` 过滤时就是「最近那个空会话」），写入语义与 `startSession` 完全一致。
 - 服务可达性待 spike：插件侧 `ctx.get('sessions')` / `binding` / `openSession` 的 target 形态（§16）。若 spike 失败，退回 `startSession` + 「已提交」文案。
 
@@ -473,10 +490,14 @@ function HandoverButton({ turn, seq, sessionId }) { … }
 | 状态 | 触发 | 展示 |
 |---|---|---|
 | `idle` | 初始 / 成功后 2 s 复位 | 「交接」 |
-| `loading` | 点击 | 「生成中 · Ns」+ 禁用（同组件） |
+| `choosing`（叠加在 `idle`/`error` 上，独立 state） | 点击「交接」 | 轮数选择弹窗；按钮禁用、遮罩覆盖页面；确认后进入 `loading`，取消/Esc/点遮罩回到原状态，不调用模型 |
+| `loading` | 弹窗确认 | 「生成中 · Ns」+ 禁用（同组件） |
 | `done` | 草稿 `applied` 且 `openSession` 未抛错 | 「已交接」 |
 | `kept` | 草稿 `preserved`（`keep` 模式，旧草稿保留） | 黄色提示「已有草稿，任务书未写入；清空输入框或改用 append」；停留原会话 |
 | `error` | `blocked` / 非 2xx / 网络失败 / 超时 | 「生成失败：<本地化原因>」，点击重试 |
+
+- 弹窗确认时校验输入：空 → 用配置默认；否则必须是 1–100 的整数，不合法只显示行内提示，不发起请求，也不会清掉用户输入。
+- 本页记住最后一次**明确选择**的轮数（模块级变量，刷新即清空），下次打开弹窗预填；点「跟随设置」清空输入即回到配置默认。
 
 - 成功判定以 `requestDraftInitialization` 的三态为准（`applied` 才算成功），不再有「已提交但不知道写没写」的中间态。
 
@@ -500,7 +521,8 @@ function HandoverButton({ turn, seq, sessionId }) { … }
 
 - 文案全走 `locale.register` + `bind`；Host 错误只返回 code，Client 映射为本地化文案，未知 code 才显示服务端 message。
 - 颜色只用 `--dsw-alias-*` 主题 token；字体与间距对齐回合尾部的现有 action 行（12px、次级色）。
-- `<button type="button">`，`disabled` + `aria-busy` 表示生成中，`title` 提供完整说明；不抢焦点、不改变 DOM 结构。
+- `<button type="button">`，`disabled` + `aria-busy` 表示生成中，`title` 提供完整说明；按钮本身不抢焦点、不改变 DOM 结构。
+- 轮数弹窗：`role="dialog"` + `aria-modal="true"` + `aria-labelledby/aria-describedby`，打开时焦点落到数字输入框；Esc、点遮罩、取消都关闭；面板上的点击 `stopPropagation`，避免误触回合尾部。遮罩用 `position: fixed` + 主题 token，暗色主题跟随 DSH。
 
 ## 11. 配置
 
@@ -510,7 +532,7 @@ v0.2 起 `index.js` 导出 `Config`：
 import Schema from '@deepseek-ai/schemastery'
 
 export const Config = Schema.object({
-  windowTurns: numberField('windowTurns', '向前折叠的完整回合数（1–100）。'),
+  windowTurns: numberField('windowTurns', '弹窗默认折叠的完整回合数（1–100）。'),
   // ...
   draftMode: Schema.union(['append', 'replace', 'keep'])
     .default('append')
@@ -527,13 +549,15 @@ export const Config = Schema.object({
 
 | 键 | 默认值 | 范围/取值 | 说明 |
 |---|---|---|---|
-| `windowTurns` | `12` | 1–100 整数 | 向前折叠的完整回合数 |
+| `windowTurns` | `12` | 1–100 整数 | 弹窗默认折叠轮数；请求里可传同名可选字段覆盖单次 |
 | `maxDigestChars` | `30000` | 1000–200000 整数 | 素材总字符上限 |
 | `maxOutputTokens` | `8192` | 256–200000 整数 | 任务书输出上限（含 reasoning token；截断即 502） |
 | `timeoutMs` | `90000` | 1000–600000 整数 | 生成超时（ms） |
 | `maxBodyBytes` | `65536` | 1024–1048576 整数 | 请求体上限 |
 | `draftMode` | `'append'` | `append` / `replace` / `keep` | 写入已有草稿的策略（分隔符由 DSH 决定，见 §10.4） |
 | `language` | `'auto'` | `auto` / `zh` / `en` | 任务书语言 |
+
+`windowTurns` 从 v0.3 起只是**默认值**：弹窗确认时若选了具体轮数，Client 把它作为可选 `windowTurns` 随请求发送；Host 在 `resolveConfig` 快照后合并成 `effective`，摘要折叠与缓存键都只看生效值，配置本身不被改写。这样用户临时改轮数不会影响下一次弹窗的默认值，也不需要在设置里来回改。
 
 **为什么每个字段都 volatile（关键坑）**：DSH settings 服务的 `volatileForm(schema)` 只保留 `.meta.volatile === true` 的字段，整个 schema 一个 volatile 字段都没有时返回 `undefined`，`describe()` 就**不列出这个 namespace**，插件页自然没有配置入口；`write()` 也会直接抛 `Plugin entry "<id>" has no volatile fields`。只导出普通 `Config` 是不够的（v0.2 首版就踩了这个坑：表单被静默隐藏）。加 `.volatile()` 同时带来第二个好处：volatile-only 保存走 loader 的 `_commitVolatile()`，把新值原地写进运行中插件的引用（`fiber.effectiveConfig` 里的同一批 ref），不重启、不重载插件；非 volatile 字段保存则会重启插件。
 
@@ -563,7 +587,7 @@ export const Config = Schema.object({
 ```json
 {
   "name": "dsh-handover",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Compress a completed turn into a self-contained task brief and open it as a draft in a new session.",
   "type": "module",
   "exports": {
@@ -606,25 +630,27 @@ export const Config = Schema.object({
 
 1. `digest`：多轮折叠、tool/result **按 callId 归并**（并行乱序）、无主结果标 `[unmatched]`、reasoning 丢弃、每轮上限、总体截断（先丢最早轮）、单条消息截断也计入 `stats.truncated`、路径去重与读写标记。
 2. `prompt`：system prompt 快照；`language` 强制分支；围栏清洗；`missingHeadings` 顺序。
-3. `route`：方法/Content-Type/体积/坏 JSON/sessionId 校验；404/422/429/502/504 映射；成功响应 schema。
+3. `route`：方法/Content-Type/体积/坏 JSON/sessionId/endSeq/`windowTurns` 校验；404/422/429/502/504 映射；成功响应 schema。
 4. `config`：`resolveConfig` 默认值、部分覆盖、非法值回退默认（兜底路径）、吃 volatile 引用；`schema`：导出 `Config`、**每个字段 `meta.volatile === true`（表单可见性的前提）**、空配置补全默认、合法覆盖、`resolveConfig` 同时接受普通值与 ref、5 个数字键越界/小数被拒、枚举非法被拒、表单投影元数据（default/min/max/step/description/枚举项）、`simplify` 只留非默认。
-5. `host-route`（真实 HTTP + 伪 ctx）：405/415/体积/坏 JSON/404/空区间/422/成功 schema/缓存/单飞/429/截断/模型报错/超时/`dispose`；**客户端断开 abort**；**dispose 时 owner 与等待者都收 503 `cancelled`**；**缺段补「（未提及）」**。
-6. `client`（定义期冒烟）：loader 注册、`inject` 服务清单、slot 顺序与文案、locale 字典覆盖取消/打开超时等 key。
+5. `host-route`（真实 HTTP + 伪 ctx）：405/415/体积/坏 JSON/404/空区间/422/成功 schema/缓存/单飞/429/截断/模型报错/超时/`dispose`；**`windowTurns` 覆盖窗口且进入缓存键**；**客户端断开 abort**；**dispose 时 owner 与等待者都收 503 `cancelled`**；**缺段补「（未提及）」**。
+6. `client`（定义期冒烟）：loader 注册、`inject` 服务清单、slot 顺序与文案、locale 字典覆盖取消/打开超时/弹窗等 key；**有状态 hook 小运行时渲染弹窗并断言请求体里的 `windowTurns`**。
 
 手工 E2E（安装后，新会话里验证）：
 
 1. 完成一轮 → 回合尾部出现「交接」；未完成回合不出现。
-2. 点击 → 生成中禁用 → 新会话打开，草稿就是任务书，**没有自动发送**。
+2. 点击 → 轮数弹窗出现；先点「取消」确认没有网络请求，再选 3 轮确认 → 生成中禁用 → 新会话打开，草稿覆盖最近 3 轮，**没有自动发送**。
 3. 在已有草稿的 blank 里点交接 → 旧文本保留，任务书 append 在后。
 4. 配置 `draftMode: keep` 且 blank 已有草稿 → 黄色警告「任务书未写入」、停留原会话、不导航。
 5. 编辑草稿、换模型、发送 → 新会话能独立继续，不需要旧历史。
 6. 断开 provider / 用不存在的模型 → 原地报错、不导航、可重试。
 7. 生成中关闭页面 → Host 侧请求 abort（日志/CPU 验证），等待中的第二个请求收 503 `cancelled`，不产生悬挂 Promise。
 8. 超长会话 → 素材有「已省略」标记，生成仍在预算内。
-9. 英文界面 → 按钮与错误文案为英文；插件详情页标题/描述正确。
+9. 英文界面 → 按钮、错误文案与弹窗为英文；插件详情页标题/描述正确。
 10. 只读/归档会话的旧回合 → 仍可交接（`readSession` 不要求 live；归档不会把会话移出 `workspace.sessionIds`）。
 11. 刷新页面后，插件管理 → `dsh-handover` 详情页 → 配置区出现 7 个字段（数字框带 min/max，`draftMode` / `language` 是下拉）；改 `draftMode` 保存后重新打开值保留；**保存后不重启插件**，下一次交接立即用新值；把 `windowTurns` 填 0 保存应被拒绝并标红该字段。
 12. 若详情页仍无配置区，按两关排查：(a) Client 关 —— 页面是否已加载新 `client.js`（刷新；desktop 还要确认 bundle 启用），slot 名是否写成 `plugins.bundle.config`、key 是否为包名；(b) Host 关 —— `cordis_inspect` 的 Config 目录里 `dsh-handover` 是否列出、`describe()` 的 namespaces 是否含它，7 个字段是否都带 `meta.volatile`（`volatileForm` 对无 volatile 字段的 schema 返回 `undefined`，namespace 被静默跳过）。
+13. 弹窗输入 0 / 101 / 1.5 → 行内报错、弹窗不关闭、不调用模型；输入框留空确认 → 使用配置里的 `windowTurns`。
+14. 同一页面第二次打开弹窗 → 预填上次明确选择的轮数；点「跟随设置」清空后确认 → 回到配置默认。
 
 ## 15. 里程碑
 
@@ -632,6 +658,7 @@ export const Config = Schema.object({
 |---|---|
 | v0.1 | 本文档 §1 的全部范围；手动按钮 + 六段式任务书 + 草稿写入 |
 | v0.2 | 配置迁移到 `Config` + schemastery，7 个字段 volatile，非法值激活即报错；插件页由 `client.js` 经 `plugins.bundle.config` 槽自带表单，保存走 `?save=1` Host 代理路由（2026-12-08 起实现，2026-12-09 补齐） |
+| v0.3 | 点击「交接」先弹轮数选择器（预设 / 自定义 1–100 / 跟随设置），请求可选 `windowTurns` 覆盖单次折叠窗口；配置项 `windowTurns` 降为弹窗默认值（2026-12-11） |
 | v2.0 | 跨 workspace 交接（workspace picker）、目标 preset 选择、任务书模板自定义 |
 
 ## 16. 风险与未决
@@ -639,7 +666,7 @@ export const Config = Schema.object({
 | 风险/未决 | 影响 | 处理 |
 |---|---|---|
 | `ref.ready` 在 Host 离线/慢打开时长时间不 settle | 按钮卡在「打开中」 | **已实现**：`retain` 传 `signal: AbortSignal.timeout(15_000)`，`AbortError` → `errorOpenTimeout`，`finally` 释放 |
-| `openSession` 与 `mainView` retain 的交接窗口 | 草稿短暂无主 | `replaceMain` 先 `retain` 再 `beforeOpen`（`navigation.ts:533-565`），本地引用 `finally` 释放后仍有 `mainView` 持有；实现时实测一次 |
+| `openSession` 与 `mainView` retain 的交接窗口 | 草稿短暂无主 | `replaceMain` 先 `retain` 再 `beforeOpen`（`navigation.ts:533-565`）；本地引用在 `openSession` 前释放，释放到 `mainView` retain 之间只有同步调用；实现时实测一次 |
 | list 槽 `register` 的 `label`/`order` 字段形态 | 注册即报错 | **已实测**：`register(def, Component)` 位置参数 + `label` 传函数，按钮正常渲染（attention-hub 同构） |
 | `connectWorkspace` 复用的 blocked 草稿留下空 blank | 多出一个空会话 | 失败时提示用户可删除；不做自动清理（删除会话是写操作，v0.1 不做） |
 | 连点两次「交接」（`draftMode: append` 复用同一 blank） | 草稿里出现两份任务书 | **已缓解**：`running` 守卫 + `done` 2s 展示窗内禁用；更长时间的重复点击视为用户有意重试 |
@@ -659,6 +686,8 @@ export const Config = Schema.object({
 | `schemastery` 版本与 DSH 运行时漂移 | schema 节点协议或校验语义不一致，表单投影出错 | 精确锁 `3.20.0-alpha.1`；升级 DSH 时同步升级并重跑 schema 测试 |
 | v0.2 校验变严，旧配置越界时插件不再激活 | 升级后插件「消失」 | 错误文案带 `$.字段` 与期望值；README 的配置表标明范围；`resolveConfig` 仍兜底运行期调用 |
 | 生成任务书本身消耗额度 | 用户意外花费 | 仅手动触发；按钮 title 明示「会调用一次模型」；README 与详情页写明 |
+| 轮数弹窗的 `position: fixed` 遮罩被祖先 `transform/filter` 改变定位上下文 | 遮罩只盖住局部或位置偏移 | v0.3 实测回合尾部链路无 transform；若后续平台改动导致偏移，改用 `shell.overlay` 槽渲染弹窗 |
+| 用户输入的轮数超过实际可用回合数 | 误以为会折叠不存在的轮次 | 弹窗提示当前完整回合数；Host 仍按 `foldEvents` 截取实际窗口，`stats.omittedTurns` 如实反映省略量 |
 
 ## 17. 附：请求 / 响应样例
 
@@ -666,7 +695,7 @@ export const Config = Schema.object({
 POST /dsh-handover/generate
 Content-Type: application/json
 
-{ "sessionId": "session-42", "endSeq": 1234 }
+{ "sessionId": "session-42", "endSeq": 1234, "windowTurns": 5 }
 ```
 
 ```json

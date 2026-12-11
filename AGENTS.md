@@ -4,13 +4,13 @@
 
 ## 项目
 
-`dsh-handover` 是 DeepSeek Harness（DSH）插件：把一轮**已结束**的对话折叠成一份自包含的六段式任务书（目标 / 已完成 / 未完成 / 关键文件与位置 / 约束与偏好 / 验收标准），写进一个新会话的**输入框草稿**并跳过去——不自动发送、不动原会话。当前版本 **v0.2.0**。
+`dsh-handover` 是 DeepSeek Harness（DSH）插件：把一轮**已结束**的对话折叠成一份自包含的六段式任务书（目标 / 已完成 / 未完成 / 关键文件与位置 / 约束与偏好 / 验收标准），写进一个新会话的**输入框草稿**并跳过去——不自动发送、不动原会话。点击「交接」时先弹窗选择折叠最近几轮（留空用配置默认）。当前版本 **v0.3.0**。
 
 三个半边：
 
-- **Host** `index.js`：ESM 入口，`POST /dsh-handover/generate`（含 `?save=1` / `?describe=1` 配置代理）、单飞、成功缓存、取消/超时、错误映射；依赖 `webServer` `sessionQuery` `llm`。
+- **Host** `index.js`：ESM 入口，`POST /dsh-handover/generate`（可选 `windowTurns` 覆盖单次折叠窗口；含 `?save=1` / `?describe=1` 配置代理）、单飞、成功缓存、取消/超时、错误映射；依赖 `webServer` `sessionQuery` `llm`。
 - **纯逻辑** `lib/digest.mjs`（事件 → 素材文本 + 统计）、`lib/prompt.mjs`（system prompt / 模板 / 清洗）、`lib/config.mjs`（`CONFIG_DEFAULTS` / `LIMITS` / schemastery `Config` / `resolveConfig`）：不碰 ctx、网络、文件，可单测。
-- **浏览器半** `client.js`：`window.__ModuleLoader__.load(...)`，负责回合尾部「交接」按钮、六态状态机、请求、`connectWorkspace → retain → requestDraftInitialization → openSession` 的草稿写入，以及插件页的配置表单。
+- **浏览器半** `client.js`：`window.__ModuleLoader__.load(...)`，负责回合尾部「交接」按钮、轮数选择弹窗、六态状态机、请求、`connectWorkspace → retain → requestDraftInitialization → openSession` 的草稿写入，以及插件页的配置表单。
 
 安装形态是本地 `link:`；Host 的**唯一运行时依赖**是 `@deepseek-ai/schemastery`，精确锁 `3.20.0-alpha.1`（与 DSH 运行时同版本，不要跟 npm `next`）；不 import 其它 `@deepseek-ai/*`。Client 只 `require('react')`，其余用浏览器原生 API。
 
@@ -22,8 +22,8 @@
 | `lib/digest.mjs` | 纯函数：最近 N 个完整回合 → 素材 markdown；`tool/result` 按 `callId` 归并 |
 | `lib/prompt.mjs` | `systemPromptFor` / `OUTPUT_TEMPLATE` / `cleanOutput` / `missingHeadings` |
 | `lib/config.mjs` | 默认值与范围、`numberField()` 生成带 min/max/step/description/volatile 的字段、`Config`、`resolveConfig` |
-| `client.js` | 槽位注册（`conversation.chat.turnTail`、`plugins.bundle.config`）、按钮状态机、草稿写入、配置表单 |
-| `test/*.test.mjs` | 8 个文件、78 例；`node --test --test-isolation=none` 串联 |
+| `client.js` | 槽位注册（`conversation.chat.turnTail`、`plugins.bundle.config`）、按钮状态机、轮数选择弹窗、草稿写入、配置表单 |
+| `test/*.test.mjs` | 8 个文件、83 例；`node --test --test-isolation=none` 串联 |
 | `docs/DESIGN.md` | 设计、平台契约、算法、错误码、实测记录（实现唯一依据） |
 | `docs/CHANGELOG.md` | 版本与修订记录 |
 | `locale/{zh,en}.json` | 插件页 meta（标题/描述）；运行时文案内联在 `client.js` |
@@ -35,7 +35,7 @@
 ```powershell
 node --check index.js
 node --check client.js
-npm test        # 8 个文件、78 例，全绿才算改完
+npm test        # 8 个文件、83 例，全绿才算改完
 ```
 
 - 新增测试文件必须加进 `package.json` 的 `test` 脚本：`--test-isolation=none` 下所有文件共享进程，顺序按脚本里的排列走（config/schema/prompt/digest 在上，route/host-route/client 在下）。
@@ -48,9 +48,9 @@ npm test        # 8 个文件、78 例，全绿才算改完
 2. **配置是稳定引用，请求开头拍快照**：`config` 里的字段是 loader 原地写入的 ref；`handle` 第一行 `resolveConfig(rawConfig)` 用 `Symbol.for('cosmokit.volatile.write')` 解包成普通值。不要把 ref 直接塞进 `foldEvents` / `cacheKey` / `llm.stream`——会得到 `[object Object]` 或失真缓存键。一次请求内配置一致，保存只影响下一个请求。
 3. **激活校验从严**：越界、小数、未知枚举在激活时抛 `ValidationError`（带 `$.字段` 路径），插件不激活；字段缺省或显式 `null` 取默认；未知键保留在 config 里，但 `resolveConfig` 只取 7 个白名单键。
 4. **配置保存必须走 `?save=1` 的 Host 代理**：桌面端 settings RPC 的响应回不到插件组件，直连页面 `form.mutate` 会让 promise 永不 settle、页面卡「保存中」。代理只接受 `{ op: 'set', path: [已知键] }`、`ops` 非空且不超过 7 条、可带 `expectedRevision`；写完 `describe()` 回传 `value`/`revision`。`settings` 服务缺失回 503 `settings-unavailable`。
-5. **单飞与取消**：同 key（`sessionId:cut:draftMode:language:windowTurns:maxDigestChars:maxOutputTokens:timeoutMs`）在飞时复用同一个 Promise；owner 被取消（客户端断开 / 实例 dispose）时等待者收 503 `cancelled`，不能挂到客户端超时。同一会话不同 key 并发 → 429 `busy`。`dispose()` 要 abort 所有在飞 controller。
+5. **单飞与取消**：同 key（`sessionId:cut:生效windowTurns:draftMode:language:maxDigestChars:maxOutputTokens:timeoutMs`，`windowTurns` 取请求覆盖值或配置值）在飞时复用同一个 Promise；owner 被取消（客户端断开 / 实例 dispose）时等待者收 503 `cancelled`，不能挂到客户端超时。同一会话不同 key 并发 → 429 `busy`。`dispose()` 要 abort 所有在飞 controller。
 6. **截断不交付**：`finish.kind === 'max-tokens'` → 502 `output-truncated`；清洗后 `text.trim().length < 40` → 502 `empty-output`（先判空再补段）；六段缺一由 `ensureHeadings` 补「（未提及）」，**只补标题、不改模型正文**。
-7. **缓存 key 必须含所有影响产物的配置**（见第 5 条列表）；只缓存成功、失败不缓存；TTL 5 分钟、上限 50 条。
+7. **缓存 key 必须含所有影响产物的配置**（见第 5 条列表，含请求覆盖的 `windowTurns`）；只缓存成功、失败不缓存；TTL 5 分钟、上限 50 条。
 8. **模型解析顺序**：`seq ≤ cut` 的最后一个 `request/header` 的 `data.header.config` → `agentDefaultModel.currentSelection()`（可选服务，缺失不算错）→ 都没有回 422 `no-model`。不要传 `purpose` / `temperature`。
 9. **草稿三态**：只有 `requestDraftInitialization` 返回 `applied` 才 `openSession` 导航；`preserved`（`draftMode: keep`）→ `kept` 状态 + 黄色警告 + 停留原会话；`blocked` → `error`。默认 `append`：`connectWorkspace` 可能复用用户已打字的 blank，覆盖会丢输入、keep 会丢任务书。
 10. **binding 必须自己 `retain`**：`connectWorkspace` 只建 Host 会话、不保留（`navigation.ts:217-219`），所以 `ctx.sessions.binding(newId)` 是 `undefined`。用 `sessions.retain(newId, { source: 'handover', facets: { conversation: true }, signal: AbortSignal.timeout(15_000) })` 拿 binding、`await ref.ready`、`finally` 释放，然后才 `openSession`。
@@ -73,7 +73,7 @@ npm test        # 8 个文件、78 例，全绿才算改完
 
 1. 先判断改动属于哪个模块，读 DESIGN 对应小节；与 §16「不做/风险」冲突的需求先停下来问。
 2. 协议变动（请求/响应字段、错误码、草稿语义、配置键）三处同步：`index.js`、`client.js`、DESIGN §7/§10/§11。
-3. 新行为补测试；`npm test` 78 例全绿。
+3. 新行为补测试；`npm test` 83 例全绿。
 4. 功能变更升 `package.json` 版本（普通 semver），在 `docs/CHANGELOG.md` 顶部加 `## vX.Y.Z — YYYY-MM-DD（一句话）`。
 5. 提交前 `node --check index.js && node --check client.js && npm test`。
 6. 发版一条命令：`npm run release -- --current "一句话说明"`（版本已随改动升好时，说明也可直接放第二个位置参数）；想让脚本自己升 patch 就去掉 `--current`，第二参仍当说明。脚本会验证语法与 `npm test`、改版本、写 `docs/CHANGELOG.md`、commit + tag；**不会自动 push**，加 `--publish` 才 `npm publish`（`package.json` 目前不带 `private`，`--publish` 会直接发）。先看效果用 `--dry-run`，不想动 git 用 `--no-git`，环境跑不动测试时用 `--skip-tests`。
@@ -90,12 +90,12 @@ npm test        # 8 个文件、78 例，全绿才算改完
 - **升级后插件「消失」**：v0.2 校验变严，旧配置越界会让插件不激活；启动日志里找 `ValidationError` 的 `$.字段`，改配置或删掉 `cordis.patch.yml` 里的 `config:` 越界项。
 - **`Cannot find package '@deepseek-ai/cosmokit'`**：本地 link 安装缺依赖，在插件目录 `pnpm install`；确认 `pnpm-workspace.yaml` 仍是 `nodeLinker: hoisted`（pnpm 11 不读项目 `.npmrc`）。
 
-## 当前基线（2026-12-09）
+## 当前基线（2026-12-11）
 
-- 版本 0.2.0（tag `v0.2.0`）；路由 `POST /dsh-handover/generate`，`?save=1` 保存、`?describe=1` 读配置值。
-- 配置 7 键默认值：`windowTurns=12`(1–100)、`maxDigestChars=30000`(1000–200000)、`maxOutputTokens=8192`(256–200000)、`timeoutMs=90000`(1000–600000)、`maxBodyBytes=65536`(1024–1048576)、`draftMode='append'`、`language='auto'`。
-- 常量：成功缓存 5 min / 50 条；读体等待 10 s（save 路由 256 KiB）；模型消息截断 300 字符；未激活告警 5 s；`sessionId` ≤ 200；客户端请求超时 120 s；`retain` 超时 15 s；输出 < 40 字符视为空。
-- 测试 78 例 / 8 文件（`client` 7、`config` 4、`digest` 12、`host-route` 31、`locale` 4、`prompt` 4、`route` 6、`schema` 10）。
+- 版本 0.3.0（未提交、未打 tag）；路由 `POST /dsh-handover/generate`，可选 `windowTurns` 覆盖单次折叠窗口，`?save=1` 保存、`?describe=1` 读配置值。
+- 配置 7 键默认值：`windowTurns=12`(1–100，弹窗默认值)、`maxDigestChars=30000`(1000–200000)、`maxOutputTokens=8192`(256–200000)、`timeoutMs=90000`(1000–600000)、`maxBodyBytes=65536`(1024–1048576)、`draftMode='append'`、`language='auto'`。
+- 常量：成功缓存 5 min / 50 条；读体等待 10 s（save 路由 256 KiB）；模型消息截断 300 字符；未激活告警 5 s；`sessionId` ≤ 200；客户端请求超时 120 s；`retain` 超时 15 s；输出 < 40 字符视为空；弹窗轮数范围 1–100。
+- 测试 83 例 / 8 文件（`client` 9、`config` 4、`digest` 12、`host-route` 32、`locale` 4、`prompt` 4、`route` 8、`schema` 10）。
 - 依赖：`@deepseek-ai/schemastery` 精确 `3.20.0-alpha.1`；`engines.dsh = ">=0.2.3-alpha.2 <0.3.0"`。
 - 已知限制：只接已结束回合；不跨 workspace（`connectWorkspace` 只复用当前 workspace 的 blank）；新会话不继承 preset；不读磁盘文件；不自动发送；`connectWorkspace` 复用失败会留一个空 blank，需用户手动删。
 - 仓库目录 `F:\dsh_plugins\dsh-handover`，包名同名，profile 里是 `link:` 指向这个目录。

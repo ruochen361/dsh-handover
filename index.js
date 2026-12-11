@@ -3,7 +3,7 @@
  *
  * One POST route turns a completed turn into a self-contained brief:
  *
- *   POST /dsh-handover/generate  { sessionId, endSeq? }
+ *   POST /dsh-handover/generate  { sessionId, endSeq?, windowTurns? }
  *     → readSession → digest → one tool-less llm.stream call → { prompt, model, stats }
  *
  * The plugin never sends that brief anywhere: the client half writes it into a
@@ -11,7 +11,7 @@
  * success cache and single-flight map, both process-local.
  */
 
-import { CONFIG_DEFAULTS, Config, resolveConfig } from './lib/config.mjs'
+import { CONFIG_DEFAULTS, Config, LIMITS, resolveConfig } from './lib/config.mjs'
 import { foldEvents } from './lib/digest.mjs'
 import { cleanOutput, missingHeadings, systemPromptFor } from './lib/prompt.mjs'
 
@@ -54,7 +54,7 @@ export function apply(ctx, config) {
 /**
  * Validate the JSON body of a generate request.
  * @param {unknown} value - parsed request body.
- * @returns {{ok: true, sessionId: string, endSeq?: number} | {ok: false, code: string, message: string}}
+ * @returns {{ok: true, sessionId: string, endSeq?: number, windowTurns?: number} | {ok: false, code: string, message: string}}
  */
 export function validateGenerateBody(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -77,7 +77,20 @@ export function validateGenerateBody(value) {
     return { ok: false, code: 'bad-request', message: 'endSeq must be a non-negative integer when present' }
   }
 
-  return { ok: true, sessionId: sessionId.trim(), endSeq }
+  const windowTurns = value.windowTurns
+  const [minTurns, maxTurns] = LIMITS.windowTurns
+  if (
+    windowTurns !== undefined
+    && !(Number.isInteger(windowTurns) && windowTurns >= minTurns && windowTurns <= maxTurns)
+  ) {
+    return {
+      ok: false,
+      code: 'bad-request',
+      message: `windowTurns must be an integer between ${minTurns} and ${maxTurns} when present`,
+    }
+  }
+
+  return { ok: true, sessionId: sessionId.trim(), endSeq, windowTurns }
 }
 
 function createInstance(cfg) {
@@ -290,17 +303,24 @@ function createInstance(cfg) {
       return fail(res, 422, 'no-model', 'no model route was recorded in this session and no default selection is available')
     }
 
+    // The client's turn picker overrides the configured default for this call
+    // only; everything else (timeout, output cap, draft mode, language) still
+    // comes from the snapshotted settings.
+    const effective = parsed.windowTurns === undefined
+      ? config
+      : { ...config, windowTurns: parsed.windowTurns }
+
     const meta = {
       sessionId: parsed.sessionId,
       cwd: typeof snapshot?.session?.cwd === 'string' ? snapshot.session.cwd : '',
       model: `${model.provider}/${model.model}`,
     }
-    const digest = foldEvents(events, cut, config, meta)
+    const digest = foldEvents(events, cut, effective, meta)
     if (digest.emptyRange) {
       return fail(res, 400, 'empty-range', 'the requested range contains no complete turn')
     }
 
-    const key = cacheKey(config, parsed.sessionId, cut)
+    const key = cacheKey(effective, parsed.sessionId, cut)
     const cached = readCache(cache, key)
     if (cached !== null) return send(res, 200, cached)
 
@@ -327,7 +347,7 @@ function createInstance(cfg) {
         return fail(res, 429, 'busy', 'another handover for this session is still running')
       }
 
-      const promise = generate(sctx, config, inst, digest, model, abort.signal)
+      const promise = generate(sctx, effective, inst, digest, model, abort.signal)
       inflight.set(key, promise)
       active.set(parsed.sessionId, key)
 

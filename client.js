@@ -21,10 +21,26 @@ window.__ModuleLoader__.load({
     const CLIENT_TIMEOUT_MS = 120 * 1000
     const RETAIN_TIMEOUT_MS = 15 * 1000
     const DONE_RESET_MS = 2 * 1000
+    // Must match LIMITS.windowTurns in lib/config.mjs; the Host rejects anything else.
+    const MIN_TURNS = 1
+    const MAX_TURNS = 100
+    const PICK_TITLE_ID = 'dsh-handover-pick-title'
 
     const ZH = {
       action: '交接',
-      title: '把这段对话折叠成任务书，在新会话里继续',
+      title: '选择交接轮数，把这段对话折叠成任务书，在新会话里继续',
+      pickTitle: '交接几轮对话？',
+      pickIntro: '按完整回合向前折叠；留空则使用插件设置中的折叠回合数。',
+      pickLabel: '回合数',
+      pickPlaceholder: '默认',
+      pickHint: '当前已有 {available} 个完整回合；输入的轮数超过实际可用时按实际折叠（范围 1–100）。',
+      pickHintCapped: '当前已有 {available} 个完整回合；单次最多折叠 {max} 轮。',
+      pickInvalid: '请输入 1–100 之间的整数',
+      pickAll: '全部',
+      pickAllCapped: '最近 {max} 轮',
+      pickDefault: '跟随设置',
+      pickCancel: '取消',
+      pickConfirm: '开始交接',
       loading: '生成中',
       done: '已交接',
       kept: '已有草稿，任务书未写入',
@@ -60,11 +76,11 @@ window.__ModuleLoader__.load({
       cfgSave: '保存',
       cfgSaving: '保存中…',
       cfgSaved: '已保存',
-  cfgTimeout: '保存超时：Host 没有响应。请重启 DSH 后再试（诊断日志已写进插件目录）。',
+  cfgTimeout: '保存超时：Host 在 30 秒内没有响应。请重启 DSH 后再试。',
       cfgFailed: '保存失败，请检查后重试',
       cfgInvalid: '有字段不合法',
-      cfgWindowTurns: '折叠回合数',
-      cfgWindowTurnsHint: '向前折叠多少个完整回合（1–100）',
+      cfgWindowTurns: '默认折叠回合数',
+      cfgWindowTurnsHint: '点击交接时的默认轮数（1–100），弹窗里可临时改',
       cfgMaxDigestChars: '素材字符上限',
       cfgMaxDigestCharsHint: '拼给模型的素材文本预算（1000–200000）',
       cfgMaxOutputTokens: '输出 token 上限',
@@ -81,7 +97,19 @@ window.__ModuleLoader__.load({
 
     const EN = {
       action: 'Hand over',
-      title: 'Fold this conversation into a task brief and continue in a new session',
+      title: 'Choose how many turns to fold into a task brief in a new session',
+      pickTitle: 'How many turns should be handed over?',
+      pickIntro: 'Complete turns are folded backwards. Leave the field empty to use the turn count from the plugin settings.',
+      pickLabel: 'Turns',
+      pickPlaceholder: 'Default',
+      pickHint: 'This session has {available} complete turns; values above the actual count fold whatever is available (range 1–100).',
+      pickHintCapped: 'This session has {available} complete turns; at most {max} can be folded at once.',
+      pickInvalid: 'Enter a whole number from 1 to 100',
+      pickAll: 'All',
+      pickAllCapped: 'Latest {max} turns',
+      pickDefault: 'Use setting',
+      pickCancel: 'Cancel',
+      pickConfirm: 'Start handover',
       loading: 'Generating',
       done: 'Handed over',
       kept: 'A draft already exists; brief not written',
@@ -117,11 +145,11 @@ window.__ModuleLoader__.load({
       cfgSave: 'Save',
       cfgSaving: 'Saving…',
       cfgSaved: 'Saved',
-  cfgTimeout: 'Save timed out: the Host did not answer. Restart DSH and try again (a diagnostic log was written).',
+  cfgTimeout: 'Save timed out: the Host did not answer within 30 seconds. Restart DSH and try again.',
       cfgFailed: 'Save failed; check the values and try again',
       cfgInvalid: 'Some fields are invalid',
-      cfgWindowTurns: 'Turns to fold',
-      cfgWindowTurnsHint: 'How many complete turns to fold (1–100)',
+      cfgWindowTurns: 'Default turns to fold',
+      cfgWindowTurnsHint: 'Default for the handover dialog (1–100); you can change it per handover',
       cfgMaxDigestChars: 'Digest character cap',
       cfgMaxDigestCharsHint: 'Text budget for the digest (1000–200000)',
       cfgMaxOutputTokens: 'Output token cap',
@@ -199,6 +227,21 @@ window.__ModuleLoader__.load({
       return controller.signal
     }
 
+    /**
+     * Parse the picker's text into an optional override.
+     * Empty input means "use the configured windowTurns"; anything else must be
+     * an integer within the range the Host accepts.
+     * @returns {{ok: true, turns: number | undefined} | {ok: false}}
+     */
+    function parseTurns(raw) {
+      const value = String(raw ?? '').trim()
+      if (value === '') return { ok: true, turns: undefined }
+      if (!/^\d+$/.test(value)) return { ok: false }
+      const turns = Number(value)
+      if (!Number.isInteger(turns) || turns < MIN_TURNS || turns > MAX_TURNS) return { ok: false }
+      return { ok: true, turns }
+    }
+
     /** SnapshotSelectorHook 必须传选择器；模块级稳定引用避免每次渲染换函数。 */
     const identitySelector = (value) => value
 
@@ -243,6 +286,57 @@ window.__ModuleLoader__.load({
     }
     const cfgRowStyle = { display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 12 }
     const cfgNoteStyle = { fontSize: 12, color: 'var(--dsw-alias-label-secondary, #6b6b6b)' }
+
+    // 弹窗用 fixed 覆盖层，不受回合尾部行内布局与换行影响。
+    const pickOverlayStyle = {
+      position: 'fixed',
+      inset: 0,
+      zIndex: 1000,
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: 16,
+      background: 'rgba(15, 23, 42, 0.35)',
+    }
+    const pickPanelStyle = {
+      width: 'min(420px, 100%)',
+      boxSizing: 'border-box',
+      padding: '16px 18px',
+      borderRadius: 10,
+      border: '1px solid var(--dsw-alias-border-secondary, #d0d5dd)',
+      background: 'var(--dsw-alias-bg-primary, #fff)',
+      color: 'var(--dsw-alias-label-primary, #1f2329)',
+      boxShadow: '0 12px 40px rgba(15, 23, 42, 0.24)',
+    }
+    const pickCancelStyle = {
+      fontSize: 13,
+      lineHeight: '24px',
+      padding: '2px 14px',
+      borderRadius: 6,
+      border: '1px solid var(--dsw-alias-border-secondary, #d0d5dd)',
+      background: 'transparent',
+      color: 'inherit',
+      cursor: 'pointer',
+    }
+    const pickConfirmStyle = {
+      ...pickCancelStyle,
+      border: 'none',
+      background: 'var(--dsw-alias-label-primary, #1f2329)',
+      color: 'var(--dsw-alias-bg-primary, #fff)',
+    }
+
+    function pickChipStyle(active) {
+      return {
+        fontSize: 12,
+        lineHeight: '20px',
+        padding: '2px 10px',
+        borderRadius: 999,
+        border: `1px solid ${active ? 'var(--dsw-alias-label-primary, #1f2329)' : 'var(--dsw-alias-border-secondary, #d0d5dd)'}`,
+        background: active ? 'var(--dsw-alias-bg-secondary, #f5f6f8)' : 'transparent',
+        color: 'inherit',
+        cursor: 'pointer',
+      }
+    }
 
     function cfgMessage(key) {
       return React.createElement('div', { style: cfgNoteStyle }, text(key))
@@ -334,7 +428,8 @@ window.__ModuleLoader__.load({
             setPhase('failed')
           }
         } catch (error) {
-          setPhase('timeout')
+          // 只有主动 abort 才是超时；Failed to fetch / 非 JSON 响应等按失败处理。
+          setPhase(error?.name === 'AbortError' ? 'timeout' : 'failed')
         } finally {
           clearTimeout(timer)
         }
@@ -411,6 +506,8 @@ window.__ModuleLoader__.load({
     // 本次页面生命周期内已经成功交接过的 (sessionId, endSeq)：跳去新会话再回来时，
     // 原回合的按钮仍是「已交接」，而不是装作没发生过。刷新页面即清空。
     const deliveredCuts = new Set()
+    // 本页最后一次明确选择的轮数；下次打开弹窗时预填，清空即回到插件设置。
+    let lastChosenTurns = null
 
     function HandoverButton(props) {
       const turn = props?.turn
@@ -437,9 +534,26 @@ window.__ModuleLoader__.load({
       const [handed, setHanded] = useState(() => deliveredCuts.has(deliveredKey))
       const [reason, setReason] = useState(null)
       const [elapsed, setElapsed] = useState(0)
+      const [choosing, setChoosing] = useState(false)
+      const [turnsInput, setTurnsInput] = useState('')
+      const [turnsInvalid, setTurnsInvalid] = useState(false)
       const alive = useRef(true)
       const running = useRef(false)
       const flight = useRef(null)
+
+      // 当前回合号 = 到本回合为止的完整回合数；用于「全部」与提示文案。
+      const availableTurns = Number.isInteger(turn?.turn) && turn.turn > 0 ? turn.turn : 1
+      const allTurns = Math.min(availableTurns, MAX_TURNS)
+      // 超过单次上限时不能再叫「全部」，否则按钮会承诺折 150 轮、实际只折 100 轮。
+      const capped = availableTurns > MAX_TURNS
+      const allLabel = capped
+        ? text('pickAllCapped').replace('{max}', String(MAX_TURNS))
+        : text('pickAll')
+      const hintText = capped
+        ? text('pickHintCapped')
+          .replace('{available}', String(availableTurns))
+          .replace('{max}', String(MAX_TURNS))
+        : text('pickHint').replace('{available}', String(availableTurns))
 
       useEffect(() => () => {
         alive.current = false
@@ -460,7 +574,36 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [phase])
 
-      async function run() {
+      function openChooser() {
+        if (running.current) return
+        setTurnsInvalid(false)
+        setTurnsInput(lastChosenTurns === null ? '' : String(lastChosenTurns))
+        setChoosing(true)
+      }
+
+      function closeChooser() {
+        setChoosing(false)
+        setTurnsInvalid(false)
+      }
+
+      function choosePreset(value) {
+        setTurnsInput(String(value))
+        setTurnsInvalid(false)
+      }
+
+      function confirmChoice() {
+        const parsed = parseTurns(turnsInput)
+        if (!parsed.ok) {
+          setTurnsInvalid(true)
+          return
+        }
+        lastChosenTurns = parsed.turns ?? null
+        setChoosing(false)
+        setTurnsInvalid(false)
+        run(parsed.turns)
+      }
+
+      async function run(turns) {
         if (running.current) return
         running.current = true
         setPhase('loading')
@@ -475,11 +618,14 @@ window.__ModuleLoader__.load({
         const guard = setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS)
         try {
           const endSeq = turn?.end?.seq ?? seq
+          const requestBody = { sessionId, endSeq }
+          // 空选择不传字段，Host 用插件设置里的 windowTurns。
+          if (turns !== undefined) requestBody.windowTurns = turns
           const response = await fetch(ENDPOINT, {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ sessionId, endSeq }),
+            body: JSON.stringify(requestBody),
             signal: controller.signal,
           })
           let payload = null
@@ -515,6 +661,16 @@ window.__ModuleLoader__.load({
             facets: { conversation: true },
             signal: timeoutSignal(RETAIN_TIMEOUT_MS),
           })
+          let released = false
+          const releaseRef = () => {
+            if (released) return
+            released = true
+            try {
+              ref.release()
+            } catch {
+              // 释放失败不影响已经写入的草稿
+            }
+          }
           try {
             try {
               await ref.ready
@@ -532,16 +688,15 @@ window.__ModuleLoader__.load({
               setPhase('kept')
               return
             }
+            // 先释放 handover 的 retain，再导航；openSession 内部会自己 retain mainView。
+            releaseRef()
+            uiWorkspace.openSession(newId)
+            // 只有导航成功才标记已交接，避免 openSession 抛错后重挂载误显示“已交接”。
             deliveredCuts.add(deliveredKey)
             setHanded(true)
-            uiWorkspace.openSession(newId)
             setPhase('done')
           } finally {
-            try {
-              ref.release()
-            } catch {
-              // 释放失败不影响已经写入的草稿
-            }
+            releaseRef()
           }
         } catch (error) {
           if (!alive.current) return
@@ -579,15 +734,16 @@ window.__ModuleLoader__.load({
 
       // done 的 2s 展示窗内也禁点：避免连点两次把同一份任务书 append 两遍。
       const busy = phase === 'loading' || phase === 'done'
-      return React.createElement(
+      const disabled = busy || choosing
+      const button = React.createElement(
         'button',
         {
           type: 'button',
-          'data-dsh-handover': phase === 'idle' && handed ? 'handed' : phase,
-          disabled: busy,
+          'data-dsh-handover': choosing ? 'choosing' : phase === 'idle' && handed ? 'handed' : phase,
+          disabled,
           'aria-busy': busy ? 'true' : undefined,
           title,
-          onClick: run,
+          onClick: openChooser,
           style: {
             fontSize: 12,
             lineHeight: '20px',
@@ -598,13 +754,147 @@ window.__ModuleLoader__.load({
             color: phase === 'error'
               ? 'var(--dsw-alias-label-warning, #b45309)'
               : 'var(--dsw-alias-label-secondary, #6b6b6b)',
-            cursor: busy ? 'default' : 'pointer',
+            cursor: disabled ? 'default' : 'pointer',
             opacity: busy ? 0.7 : 1,
             whiteSpace: 'nowrap',
           },
         },
         label,
       )
+
+      if (!choosing) return button
+
+      const dialog = React.createElement(
+        'div',
+        {
+          style: pickOverlayStyle,
+          onClick: (event) => event.stopPropagation(),
+          onMouseDown: (event) => {
+            event.stopPropagation()
+            if (event.target === event.currentTarget) closeChooser()
+          },
+          onKeyDown: (event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              closeChooser()
+            }
+          },
+        },
+        React.createElement(
+          'div',
+          {
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-labelledby': PICK_TITLE_ID,
+            'aria-describedby': 'dsh-handover-pick-hint',
+            style: pickPanelStyle,
+            onClick: (event) => event.stopPropagation(),
+            onMouseDown: (event) => event.stopPropagation(),
+          },
+          React.createElement(
+            'div',
+            { id: PICK_TITLE_ID, style: { fontSize: 15, fontWeight: 600, marginBottom: 6 } },
+            text('pickTitle'),
+          ),
+          React.createElement(
+            'div',
+            { style: { ...cfgHintStyle, lineHeight: '18px', marginBottom: 12 } },
+            text('pickIntro'),
+          ),
+          React.createElement(
+            'div',
+            { style: { display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 } },
+            ...[1, 3, 5, 10, 20].map((value) => React.createElement(
+              'button',
+              {
+                key: `preset-${value}`,
+                type: 'button',
+                onClick: () => choosePreset(value),
+                style: pickChipStyle(turnsInput.trim() === String(value)),
+              },
+              String(value),
+            )),
+            ...([1, 3, 5, 10, 20].includes(allTurns) ? [] : [React.createElement(
+              'button',
+              {
+                key: 'preset-all',
+                type: 'button',
+                title: capped ? allLabel : `${allLabel} · ${availableTurns}`,
+                onClick: () => choosePreset(allTurns),
+                style: pickChipStyle(turnsInput.trim() === String(allTurns)),
+              },
+              capped ? allLabel : `${allLabel} · ${allTurns}`,
+            )]),
+            React.createElement(
+              'button',
+              {
+                key: 'preset-default',
+                type: 'button',
+                onClick: () => choosePreset(''),
+                style: pickChipStyle(turnsInput.trim() === ''),
+              },
+              text('pickDefault'),
+            ),
+          ),
+          React.createElement(
+            'label',
+            { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 } },
+            React.createElement('span', { style: { fontSize: 13 } }, text('pickLabel')),
+            React.createElement('input', {
+              type: 'number',
+              min: MIN_TURNS,
+              max: MAX_TURNS,
+              step: 1,
+              value: turnsInput,
+              placeholder: text('pickPlaceholder'),
+              autoFocus: true,
+              onChange: (event) => {
+                setTurnsInput(event.target.value)
+                if (turnsInvalid) setTurnsInvalid(false)
+              },
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  confirmChoice()
+                }
+              },
+              style: { ...cfgInputStyle, maxWidth: 120 },
+            }),
+          ),
+          React.createElement(
+            'div',
+            {
+              id: 'dsh-handover-pick-hint',
+              style: {
+                fontSize: 12,
+                minHeight: 18,
+                color: turnsInvalid
+                  ? 'var(--dsw-alias-label-warning, #b45309)'
+                  : 'var(--dsw-alias-label-tertiary, #8a8f99)',
+              },
+            },
+            turnsInvalid
+              ? text('pickInvalid')
+              : hintText,
+          ),
+          React.createElement(
+            'div',
+            { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 } },
+            React.createElement(
+              'button',
+              { type: 'button', onClick: closeChooser, style: pickCancelStyle },
+              text('pickCancel'),
+            ),
+            React.createElement(
+              'button',
+              { type: 'button', onClick: confirmChoice, style: pickConfirmStyle },
+              text('pickConfirm'),
+            ),
+          ),
+        ),
+      )
+
+      return React.createElement(React.Fragment, null, button, dialog)
     }
 
     // ------------------------------------------------------------------

@@ -264,6 +264,10 @@ test('validates sessionId and endSeq', async () => {
 
     const array = await post(host.url, '[]')
     assert.equal(array.status, 400)
+
+    const turns = await post(host.url, { sessionId: 's1', windowTurns: 101 })
+    assert.equal(turns.status, 400)
+    assert.equal(turns.json.code, 'bad-request')
   } finally {
     shutdown()
   }
@@ -385,6 +389,34 @@ test('caps the folded window at windowTurns', async () => {
     assert.equal(res.json.stats.omittedTurns, 3)
     const digest = host.calls.options[0].messages[0].content[0].text
     assert.match(digest, /已省略较早的 3 轮/)
+  } finally {
+    shutdown()
+  }
+})
+
+test('honours a windowTurns override and keys the cache by it', async () => {
+  const events = sessionEvents({ turns: 5 })
+  const host = await startHost({ events, config: { windowTurns: 5 } })
+  try {
+    const two = await post(host.url, { sessionId: 's1', windowTurns: 2 })
+    assert.equal(two.status, 200)
+    assert.equal(two.json.stats.turns, 2)
+    assert.equal(two.json.stats.omittedTurns, 3)
+    assert.match(host.calls.options[0].messages[0].content[0].text, /已省略较早的 3 轮/)
+
+    const cached = await post(host.url, { sessionId: 's1', windowTurns: 2 })
+    assert.equal(cached.status, 200)
+    assert.equal(host.calls.llm, 1)
+
+    const three = await post(host.url, { sessionId: 's1', windowTurns: 3 })
+    assert.equal(three.status, 200)
+    assert.equal(three.json.stats.turns, 3)
+    assert.equal(host.calls.llm, 2)
+
+    const configured = await post(host.url, { sessionId: 's1' })
+    assert.equal(configured.status, 200)
+    assert.equal(configured.json.stats.turns, 5)
+    assert.equal(host.calls.llm, 3)
   } finally {
     shutdown()
   }

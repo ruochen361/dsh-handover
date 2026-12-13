@@ -632,6 +632,7 @@ function fakeSettings({ revision = 0, value = { windowTurns: 6 } } = {}) {
   const calls = { mutate: [], describe: 0 }
   return {
     calls,
+    get writable() { return true },
     async mutate(ns, ops, expected) {
       calls.mutate.push({ ns, ops, expected })
       if (expected !== revision) {
@@ -645,7 +646,8 @@ function fakeSettings({ revision = 0, value = { windowTurns: 6 } } = {}) {
     },
     async describe() {
       calls.describe += 1
-      return { revision, namespaces: [{ ns: 'dsh-handover', value, writable: true, revision }] }
+      // DSH 0.3.0-rc.1: describe() returns SettingsDescriptor[].
+      return [{ ns: 'dsh-handover', value, revision }]
     },
   }
 }
@@ -742,6 +744,26 @@ test('describe returns the namespace value and revision', async () => {
     assert.equal(res.json.ok, true)
     assert.equal(res.json.revision, 7)
     assert.equal(res.json.value.windowTurns, 2)
+  } finally {
+    shutdown()
+  }
+})
+
+test('describe still accepts the pre-0.3 { namespaces } snapshot', async () => {
+  const settings = {
+    writable: undefined,
+    async describe() {
+      return { writable: true, namespaces: [{ ns: 'dsh-handover', value: { windowTurns: 5 }, revision: 2 }] }
+    },
+  }
+  const host = await startHost({ settings })
+  try {
+    const res = await post(`${host.origin}?describe=1`, {})
+    assert.equal(res.status, 200)
+    assert.equal(res.json.ok, true)
+    assert.equal(res.json.revision, 2)
+    assert.equal(res.json.value.windowTurns, 5)
+    assert.equal(res.json.writable, true)
   } finally {
     shutdown()
   }

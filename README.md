@@ -2,7 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/dsh-handover?color=cb3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/dsh-handover)
 [![npm downloads](https://img.shields.io/npm/dm/dsh-handover?color=cb3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/dsh-handover)
-[![dsh](https://img.shields.io/badge/dsh-0.2.3--alpha.2%20~%200.2.x-4D6BFE)](#安装)
+[![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.1%20~%200.3.x-4D6BFE)](#安装)
 [![dshfind](https://dshfind.com/api/badge/ruochen361/dsh-handover?lang=zh)](https://dshfind.com/zh/plugins/ruochen361/dsh-handover?ref=badge)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
@@ -26,7 +26,7 @@
 dsh plugin --profile web add dsh-handover
 ```
 
-装好后重启 DSH，或在插件页确认 `dsh-handover` 已启用。插件依赖 `@deepseek-ai/schemastery`（与 DSH 运行时同版本）：从 npm 安装时随插件装好；本地 `link:` 开发需在插件目录执行 `pnpm install`（仓库用 hoisted 布局，见 `pnpm-workspace.yaml`），否则 Host 启动会报找不到依赖。
+装好后重启 DSH，或在插件页确认 `dsh-handover` 已启用。要求 DSH `>=0.3.0-rc.1 <0.4.0`（`engines.dsh`）；0.2.x 请用插件 v0.3.0。插件依赖 `@deepseek-ai/schemastery`（与 DSH 运行时同版本，0.3.0-rc.1 对应 `3.20.0`）：从 npm 安装时随插件装好；本地 `link:` 开发需在插件目录装好依赖（仓库用 hoisted 布局，见 `pnpm-workspace.yaml`），否则 Host 启动会报找不到依赖。
 
 升级插件后：`index.js` 的改动要重启 DSH；只改 `client.js` 时刷新页面（Ctrl+R）即可生效。
 
@@ -61,5 +61,4 @@ v0.2 起 `index.js` 导出 `Config`（schemastery schema），由 Cordis 在激�
 
 - 只读已落盘的事件；素材不落盘、不打日志、不发第三方，只发给当前会话所用的模型路由。
 - 每次**确认交接**是一次独立 LLM 调用（≈ 一次长回复）；只打开或取消弹窗不产生调用，命中 Host 缓存的重复确认也不重复计费。
-
 

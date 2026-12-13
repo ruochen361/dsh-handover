@@ -1,10 +1,10 @@
 # AGENTS.md
 
-本文件给在本仓库工作的编码代理。动手前先读这里，再读 `docs/DESIGN.md`（§5 平台契约、§7 Host、§10 Client、§11 配置、§16 风险）与 `docs/CHANGELOG.md`。**DESIGN 里的平台结论都来自实机验证（0.2.3-alpha.2），不要凭 DSH 常识推翻；要推翻先拿出证据。**
+本文件给在本仓库工作的编码代理。动手前先读这里，再读 `docs/DESIGN.md`（§5 平台契约、§7 Host、§10 Client、§11 配置、§16 风险）与 `docs/CHANGELOG.md`。**DESIGN 里的平台结论都来自实机验证（0.3.0-rc.1），不要凭 DSH 常识推翻；要推翻先拿出证据。**
 
 ## 项目
 
-`dsh-handover` 是 DeepSeek Harness（DSH）插件：把一轮**已结束**的对话折叠成一份自包含的六段式任务书（目标 / 已完成 / 未完成 / 关键文件与位置 / 约束与偏好 / 验收标准），写进一个新会话的**输入框草稿**并跳过去——不自动发送、不动原会话。点击「交接」时先弹窗选择折叠最近几轮（留空用配置默认）。当前版本 **v0.3.0**。
+`dsh-handover` 是 DeepSeek Harness（DSH）插件：把一轮**已结束**的对话折叠成一份自包含的六段式任务书（目标 / 已完成 / 未完成 / 关键文件与位置 / 约束与偏好 / 验收标准），写进一个新会话的**输入框草稿**并跳过去——不自动发送、不动原会话。点击「交接」时先弹窗选择折叠最近几轮（留空用配置默认）。当前版本 **v0.3.1**，要求 DSH `>=0.3.0-rc.1 <0.4.0`。
 
 三个半边：
 
@@ -12,7 +12,7 @@
 - **纯逻辑** `lib/digest.mjs`（事件 → 素材文本 + 统计）、`lib/prompt.mjs`（system prompt / 模板 / 清洗）、`lib/config.mjs`（`CONFIG_DEFAULTS` / `LIMITS` / schemastery `Config` / `resolveConfig`）：不碰 ctx、网络、文件，可单测。
 - **浏览器半** `client.js`：`window.__ModuleLoader__.load(...)`，负责回合尾部「交接」按钮、轮数选择弹窗、六态状态机、请求、`connectWorkspace → retain → requestDraftInitialization → openSession` 的草稿写入，以及插件页的配置表单。
 
-安装形态是本地 `link:`；Host 的**唯一运行时依赖**是 `@deepseek-ai/schemastery`，精确锁 `3.20.0-alpha.1`（与 DSH 运行时同版本，不要跟 npm `next`）；不 import 其它 `@deepseek-ai/*`。Client 只 `require('react')`，其余用浏览器原生 API。
+安装形态是本地 `link:`；Host 的**唯一运行时依赖**是 `@deepseek-ai/schemastery`，精确锁 `3.20.0`（与 DSH 运行时同版本，不要跟 npm `next`）；不 import 其它 `@deepseek-ai/*`。Client 只 `require('react')`，其余用浏览器原生 API。
 
 ## 目录
 
@@ -23,7 +23,7 @@
 | `lib/prompt.mjs` | `systemPromptFor` / `OUTPUT_TEMPLATE` / `cleanOutput` / `missingHeadings` |
 | `lib/config.mjs` | 默认值与范围、`numberField()` 生成带 min/max/step/description/volatile 的字段、`Config`、`resolveConfig` |
 | `client.js` | 槽位注册（`conversation.chat.turnTail`、`plugins.bundle.config`）、按钮状态机、轮数选择弹窗、草稿写入、配置表单 |
-| `test/*.test.mjs` | 8 个文件、83 例；`node --test --test-isolation=none` 串联 |
+| `test/*.test.mjs` | 8 个文件、84 例；`node --test --test-isolation=none` 串联 |
 | `docs/DESIGN.md` | 设计、平台契约、算法、错误码、实测记录（实现唯一依据） |
 | `docs/CHANGELOG.md` | 版本与修订记录 |
 | `locale/{zh,en}.json` | 插件页 meta（标题/描述）；运行时文案内联在 `client.js` |
@@ -35,7 +35,7 @@
 ```powershell
 node --check index.js
 node --check client.js
-npm test        # 8 个文件、83 例，全绿才算改完
+npm test        # 8 个文件、84 例，全绿才算改完
 ```
 
 - 新增测试文件必须加进 `package.json` 的 `test` 脚本：`--test-isolation=none` 下所有文件共享进程，顺序按脚本里的排列走（config/schema/prompt/digest 在上，route/host-route/client 在下）。
@@ -67,13 +67,13 @@ npm test        # 8 个文件、83 例，全绿才算改完
 - 失败要可见：不要静默吞错后继续；客户端把 Host `code` 映射成本地化文案，只有未知 code 才直接显示服务端 message。
 - 测试：成功路径 + 失败/非法请求 + 幂等（双击不重复计费、缓存命中）+ 取消/超时；测试数变了同步 README 与 CHANGELOG。
 - README 面向用户（安装、使用、配置表、隐私与成本）；实现细节进 DESIGN，不要两处各写一半。
-- 查 DSH 自身 API 时先看安装版文档/源码（`dsh-doc` 技能），不要凭记忆；DESIGN §5 的结论对应 0.2.3-alpha.2，升级 DSH 后需重新验证。
+- 查 DSH 自身 API 时先看安装版文档/源码（`dsh-doc` 技能），不要凭记忆；DESIGN §5 的结论对应 0.3.0-rc.1，升级 DSH 后需重新验证。
 
 ## 改动流程
 
 1. 先判断改动属于哪个模块，读 DESIGN 对应小节；与 §16「不做/风险」冲突的需求先停下来问。
 2. 协议变动（请求/响应字段、错误码、草稿语义、配置键）三处同步：`index.js`、`client.js`、DESIGN §7/§10/§11。
-3. 新行为补测试；`npm test` 83 例全绿。
+3. 新行为补测试；`npm test` 84 例全绿。
 4. 功能变更升 `package.json` 版本（普通 semver），在 `docs/CHANGELOG.md` 顶部加 `## vX.Y.Z — YYYY-MM-DD（一句话）`。
 5. 提交前 `node --check index.js && node --check client.js && npm test`。
 6. 发版一条命令：`npm run release -- --current "一句话说明"`（版本已随改动升好时，说明也可直接放第二个位置参数）；想让脚本自己升 patch 就去掉 `--current`，第二参仍当说明。脚本会验证语法与 `npm test`、改版本、写 `docs/CHANGELOG.md`、commit + tag；**不会自动 push**，加 `--publish` 才 `npm publish`（`package.json` 目前不带 `private`，`--publish` 会直接发）。先看效果用 `--dry-run`，不想动 git 用 `--no-git`，环境跑不动测试时用 `--skip-tests`。
@@ -83,19 +83,19 @@ npm test        # 8 个文件、83 例，全绿才算改完
 ## 排查清单（真机）
 
 - **按钮不出现**：先看回合是否 `turn.end` 且 `status === 'closed'`；再看 `conversation.chat.turnTail` 槽是否注册（`id` / `order` / `label`）、client bundle 是否已加载（桌面端 bundle 启用 + 刷新）。
-- **插件页没有配置区**：两关排查——(a) Host 关：`cordis_inspect` 的 Config 目录里有没有 `dsh-handover`，`settings.describe()` 的 namespaces 是否含它、7 个字段是否都带 `meta.volatile`；(b) Client 关：`plugins.bundle.config` 槽的 `key` 是否等于包名、`ctx.reflect.get('configForms', false)` 是否取到表单（不可用时组件显示「配置加载中/不可用」）。
+- **插件页没有配置区**：两关排查——(a) Host 关：`cordis_inspect` 的 Config 目录里有没有 `dsh-handover`，`settings.describe()` 返回的数组里是否有 `ns === 'dsh-handover'`（0.3.0-rc.1 起直返数组，0.2.x 是 `{ namespaces }`）、7 个字段是否都带 `meta.volatile`；(b) Client 关：`plugins.bundle.config` 槽的 `key` 是否等于包名、`ctx.get('configForms')` 是否取到表单（旧壳 `ctx.reflect.get` 兜底；不可用时组件显示「配置加载中/不可用」）。
 - **保存卡「保存中」**：是否绕开了 `?save=1`；`settings` 服务是否可用；`expectedRevision` 是否过期（冲突会回 `{ ok: false, code }` 而不是传输错误）。
 - **交接失败**：看响应 `code`——`no-model`（先在会话里发一条消息）、`busy`（同会话正在生成）、`cancelled`（关页面/插件重载）、`output-truncated`（调大 `maxOutputTokens`）、`timeout`（调大 `timeoutMs`）、`llm-failed`（provider/模型）。
 - **跳转失败**：`connectWorkspace` / `retain` 抛错（workspace 不含该 `sessionId`、15 s `ref.ready` 超时）；`blocked` 表示草稿写入被拒。
 - **升级后插件「消失」**：v0.2 校验变严，旧配置越界会让插件不激活；启动日志里找 `ValidationError` 的 `$.字段`，改配置或删掉 `cordis.patch.yml` 里的 `config:` 越界项。
 - **`Cannot find package '@deepseek-ai/cosmokit'`**：本地 link 安装缺依赖，在插件目录 `pnpm install`；确认 `pnpm-workspace.yaml` 仍是 `nodeLinker: hoisted`（pnpm 11 不读项目 `.npmrc`）。
 
-## 当前基线（2026-12-11）
+## 当前基线（2026-12-13）
 
-- 版本 0.3.0（未提交、未打 tag）；路由 `POST /dsh-handover/generate`，可选 `windowTurns` 覆盖单次折叠窗口，`?save=1` 保存、`?describe=1` 读配置值。
+- 版本 0.3.1（未提交、未打 tag）；路由 `POST /dsh-handover/generate`，可选 `windowTurns` 覆盖单次折叠窗口，`?save=1` 保存、`?describe=1` 读配置值（`describe()` 在 0.3.0-rc.1 直返 `SettingsDescriptor[]`，Host 兼容旧形状）。
 - 配置 7 键默认值：`windowTurns=12`(1–100，弹窗默认值)、`maxDigestChars=30000`(1000–200000)、`maxOutputTokens=8192`(256–200000)、`timeoutMs=90000`(1000–600000)、`maxBodyBytes=65536`(1024–1048576)、`draftMode='append'`、`language='auto'`。
 - 常量：成功缓存 5 min / 50 条；读体等待 10 s（save 路由 256 KiB）；模型消息截断 300 字符；未激活告警 5 s；`sessionId` ≤ 200；客户端请求超时 120 s；`retain` 超时 15 s；输出 < 40 字符视为空；弹窗轮数范围 1–100。
-- 测试 83 例 / 8 文件（`client` 9、`config` 4、`digest` 12、`host-route` 32、`locale` 4、`prompt` 4、`route` 8、`schema` 10）。
-- 依赖：`@deepseek-ai/schemastery` 精确 `3.20.0-alpha.1`；`engines.dsh = ">=0.2.3-alpha.2 <0.3.0"`。
+- 测试 84 例 / 8 文件（`client` 9、`config` 4、`digest` 12、`host-route` 32、`locale` 4、`prompt` 4、`route` 8、`schema` 10，含 `describe` 旧形状兼容 1 例）。
+- 依赖：`@deepseek-ai/schemastery` 精确 `3.20.0`；`engines.dsh = ">=0.3.0-rc.1 <0.4.0"`。
 - 已知限制：只接已结束回合；不跨 workspace（`connectWorkspace` 只复用当前 workspace 的 blank）；新会话不继承 preset；不读磁盘文件；不自动发送；`connectWorkspace` 复用失败会留一个空 blank，需用户手动删。
-- 仓库目录 `F:\dsh_plugins\dsh-handover`，包名同名，profile 里是 `link:` 指向这个目录。
+- 仓库目录 `D:\workspace\dsh-plugins\dsh-handover`，包名同名，profile 里是 `link:` 指向这个目录。

@@ -345,8 +345,9 @@ window.__ModuleLoader__.load({
     function HandoverConfig(props) {
       const ownerForm = props?.form
       // bundle 页只传 `view`；配置表单由插件自己向 settings 的 configForms 服务要。
-      // 用 reflect 读而不是 declare inject：settings client 不在时也不阻断按钮注册。
-      const configForms = host.ctx?.reflect?.get?.('configForms', false)
+      // 用 ctx.get 读而不是 declare inject：settings client 不在时也不阻断按钮注册。
+      // DSH 0.3.0-rc.1 推荐 ctx.get(name) 可选查找；reflect 作为旧壳兜底。
+      const configForms = host.ctx?.get?.('configForms') ?? host.ctx?.reflect?.get?.('configForms', false)
       const controller = ownerForm === undefined && typeof configForms?.get === 'function'
         ? configForms.get(NS)
         : null
@@ -956,7 +957,6 @@ window.__ModuleLoader__.load({
     return { inject: ['slots', 'uiWorkspace', 'locale', 'sessions', 'conversation'], apply }
   },
 })
-
 
 
 

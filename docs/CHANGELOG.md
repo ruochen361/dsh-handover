@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## v0.3.1 — 2026-12-13（适配 DSH 0.3.0-rc.1）
+
+- `engines.dsh` 改为 `>=0.3.0-rc.1 <0.4.0`；`@deepseek-ai/schemastery` 跟随运行时的 `~3.20.0` 锁到 `3.20.0`（0.2.x 用户请留在 v0.3.0）。
+- **Host**：`settings.describe()` 在 0.3.0-rc.1 直返 `SettingsDescriptor[]`（0.2.x 是 `{ writable, namespaces }`）。`describeInto` 同时兼容两种形状，`writable` 改取 `settings.writable` getter，修复保存后回读失效。
+- **Client**：配置表单的 `configForms` 改走 `ctx.get('configForms')`（0.3.0 推荐的选查方式，不再依赖 `ctx.reflect`）；旧壳仍回退 `ctx.reflect.get`。
+- **核对结论**：`webServer` / `sessionQuery.readSession` / `llm.stream` / `sessions.retain` / `requestDraftInitialization` / `conversation.chat.turnTail` / `plugins.bundle.config` / `__ModuleLoader__` 均在 0.3.0-rc.1 保持兼容；`uiWorkspace.startSession()` 虽新增但是 `void` 且吞掉 blocked/preserved，本插件继续用显式三态流程。
+- 测试 84 例（新增 1 例：`describe` 兼容旧 `{ namespaces }` 形状）。
+
 ## v0.3.0 — 2026-12-11（点击交接可选折叠轮数）
 
 ### 交接弹窗

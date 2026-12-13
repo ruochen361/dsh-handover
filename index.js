@@ -203,15 +203,23 @@ function createInstance(cfg) {
   /** Report the namespace's current value and revision after a write. */
   async function describeInto(settings, res) {
     try {
-      const snapshot = await settings.describe({ redactSecrets: true })
-      const namespaces = Array.isArray(snapshot?.namespaces) ? snapshot.namespaces : []
+      const described = await settings.describe({ redactSecrets: true })
+      // DSH 0.3.0-rc.1 的 settings.describe() 直接返回 SettingsDescriptor[]；
+      // 0.2.x 返回 { writable, namespaces }。两种形状都兼容。
+      const namespaces = Array.isArray(described)
+        ? described
+        : Array.isArray(described?.namespaces) ? described.namespaces : []
       const view = namespaces.find((item) => item?.ns === NAMESPACE)
       if (view === undefined) return sendJson(res, 200, { ok: true })
+      // writable 在 0.3.0 是服务上的 getter，0.2.x 挂在快照上。
+      const writable = typeof settings.writable === 'boolean'
+        ? settings.writable
+        : described?.writable !== false
       return sendJson(res, 200, {
         ok: true,
-        revision: snapshot.revision ?? view.revision,
+        revision: view.revision ?? described?.revision,
         value: view.value ?? CONFIG_DEFAULTS,
-        writable: view.writable !== false,
+        writable,
       })
     } catch {
       // The write already succeeded; a describe failure must not read as one.
@@ -640,5 +648,4 @@ function readJsonBody(req, limit, waitMs) {
     req.on('error', onError)
   })
 }
-
 

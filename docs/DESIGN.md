@@ -1,7 +1,7 @@
 # dsh-handover · 设计文档
 
-> 版本 0.3.0 · 2026-12-11（2026-12-08 实现 v0.1：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过；同日实现 v0.2：配置迁移到 `Config` + schemastery schema，7 个字段补 `.volatile()`，非法值在激活时报错；2026-12-09 补齐：这版插件页不自动画表单，由 `client.js` 通过 `plugins.bundle.config` 槽自带配置表单；保存走插件自己的 `?save=1` 路由——桌面端 settings RPC 的响应回不到插件组件，直连 `form.mutate` 会永远停在“保存中”；2026-12-11 增加点击交接时的轮数选择弹窗与可选 `windowTurns` 请求覆盖；83 项测试通过）
-> 目标运行时：DSH `0.2.3-alpha.2`（`cordis_inspect` Runtime 实测）
+> 版本 0.3.1 · 2026-12-13（2026-12-08 实现 v0.1：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过；同日实现 v0.2：配置迁移到 `Config` + schemastery schema，7 个字段补 `.volatile()`，非法值在激活时报错；2026-12-09 补齐：这版插件页不自动画表单，由 `client.js` 通过 `plugins.bundle.config` 槽自带配置表单；保存走插件自己的 `?save=1` 路由——桌面端 settings RPC 的响应回不到插件组件，直连 `form.mutate` 会永远停在“保存中”；2026-12-11 增加点击交接时的轮数选择弹窗与可选 `windowTurns` 请求覆盖；2026-12-13 适配 DSH 0.3.0-rc.1：`settings.describe()` 改返回数组、客户端 `configForms` 改走 `ctx.get()`、依赖与 `engines` 升版；84 项测试通过）
+> 目标运行时：DSH `0.3.0-rc.1`（`cordis_inspect` Runtime 实测，2026-12-13 复核）
 > 状态：v0.1 / v0.2 / v0.3 已实现（零构建 ESM bundle，`index.js` / `client.js` / `lib/`），83 项测试全绿；配置表单已通过 Host 投影 + Client 渲染 smoke 测试，保存路径为 Host 代理路由，按 §14 清单实测通过
 
 ## 1. 结论先行
@@ -113,7 +113,7 @@ Host 侧不 import 任何 `@deepseek-ai/*`；Client 侧只 `require('react')`，
 
 ## 5. 已核实的平台契约（设计依据）
 
-以下均在本次设计时通过 `cordis_inspect` 或读取运行中的 0.2.3-alpha.2 包源核实：
+以下均在本次设计时通过 `cordis_inspect` 或读取运行中的 0.3.0-rc.1 包源核实（2026-12-13 按安装版源码逐条复核；与 0.2.3-alpha.2 的差异见表下说明）：
 
 | API | 签名 | 用途 |
 |---|---|---|
@@ -134,8 +134,13 @@ Host 侧不 import 任何 `@deepseek-ai/*`；Client 侧只 `require('react')`，
 | Slot `conversation.chat.turnTail` | list，scope `session`；owner props `{ turn: TurnLocation; seq: number; openFile }`；标准 props 含 `sessionId` | 入口 |
 | `TurnLocation` | `{ turn; start?: SessionEvent<'turn/start'>; end?: SessionEvent<'turn/end'>; status: 'open' \| 'closed' \| 'unknown'; steps; data }` | 判定回合结束 + 取 `end.seq` |
 | Client `ctx.locale` | `register(ns, { zh, en })` / `bind(ns)` | 文案 |
+| Host `ctx.get('settings').describe` | `(options?) => SettingsDescriptor[]`（0.3.0-rc.1；0.2.x 为 `{ writable, namespaces }`） | 保存后回读 `value`/`revision` |
+| Client `ctx.get('configForms')` | `(ns) => ConfigFormController` | 插件页配置表单（`ctx.get` 是 0.3.0 推荐的选查方式） |
+| Client `ctx.get('sessions').retain` | `(sessionId, options) => SessionReference`（`ready` / `binding` / `release()`） | 草稿写入前自己保留 binding，见 §10 |
 
-**不要用**（0.2.3 已标注 deprecated，注释写明「new calls are prohibited」）：
+0.3.0-rc.1 复核要点：`settings.describe()` 直返 `SettingsDescriptor[]`（元素含 `ns`/`value`/`revision`/`applies`），`writable` 是服务 getter 而非快照字段，`index.js` 的 `describeInto` 同时兼容数组与旧的 `{ namespaces }` 形状；`configForms` 已从 `ctx.reflect.get` 的隐式读法转为正式注入/`ctx.get`；`sessions.retain` 的 `SessionReferenceSource` 类型是闭合联合（`'controllerOperation' | 'gateway'`），插件传 `source: 'handover'` 在纯 JS 运行时不受校验（0.3.0 源码里未见运行时白名单）；`uiWorkspace.startSession()` 虽新增，但它是 `void` 且把 blocked/preserved 吞成 toast，本插件继续用显式的 `connectWorkspace → retain → requestDraftInitialization → release → openSession` 三态流程。
+
+**不要用**（0.3.0 仍标注 deprecated，注释写明「new calls are prohibited」）：
 
 - `Session.snapshotEvents()` / `ownEvents()` / `eventAt()`——同步读日志。
 - 新事件类型 / `appendPluginRecord()`——会让 Session 无法重开。
@@ -563,11 +568,11 @@ export const Config = Schema.object({
 
 **校验语义**：Cordis 在激活时调用 `Config['~standard'].validate(rawConfig)`，失败直接抛 `ValidationError`、插件不激活，错误文案带 JSON 路径（如 `$.windowTurns expected number >= 1 but got 0`）。这是有意的行为变化：v0.1 的原始 config 路径对非法值静默回退默认，v0.2 起改为启动即报错，避免用户以为改了配置其实没生效。字段缺省或显式写 `null` 时按默认值处理；未知键会原样留在 config 里，但 `resolveConfig` 构造的 `cfg` 只取白名单键，路由侧不受影响。运行时每次请求都用 `resolveConfig` 重新解包引用，所以保存后的值对下一次请求生效。
 
-**依赖与版本**：`@deepseek-ai/schemastery` 精确锁 `3.20.0-alpha.1`，与当前 DSH 运行时自带的版本一致（npm `next` 已是 alpha.3，但 schema 节点协议要与运行时对齐，不跟最新）；升级 DSH 时同步升级此依赖并重跑 schema 测试。
+**依赖与版本**：`@deepseek-ai/schemastery` 精确锁 `3.20.0`，与当前 DSH 运行时自带的版本一致（0.3.0-rc.1 依赖 `~3.20.0`）；升级 DSH 时同步升级此依赖并重跑 schema 测试。
 
 **链接安装的坑（必须写进 README）**：本地 `link:F:/...` 安装时，插件目录的依赖不会被 profile 自动安装；且 pnpm 默认 isolated 布局用 Windows junction，bundled Node 24 的 ESM 解析不会展开它，会报 `Cannot find package '@deepseek-ai/cosmokit'`。仓库因此加 `pnpm-workspace.yaml` 的 `nodeLinker: hoisted`，本地开发先在该目录 `pnpm install`（pnpm 11 不读项目 `.npmrc` 的 node-linker）。
 
-**配置表单（两个独立关口，缺一不可）**：Host 侧 `dsh-plugin-manager` 的 `createConfigProjector()` 把 native schema 投影成 JSON Schema，字段说明来自 `.description()`，数值范围来自 `.min()/.max()/.step()`，枚举来自 union 的 const 列表；volatile 字段额外带 `x-cordis.volatile: true`（2026-12-09 用真实 projector 实测：`acceptsMissing: true`、`limitations: []`，7 个字段均有 description/default/范围/volatile 标记）。但**页面不会自动画表单**：bundle 详情页只渲染插件通过 `plugins.bundle.config` 槽注册的组件（key = 包名，`view: 'page'`）。所以 Client 侧由 `client.js` 注册 `HandoverConfig`：bundle 页只传 `{ view: 'page' }`，组件经 `ctx.reflect.get('configForms', false).get(NS)` 取表单并 `subscribe` 订阅，`form.state.value` 填 7 个控件，保存时组件把 `ops` + `state.revision` POST 到插件路由 `/dsh-handover/generate?save=1`：Host 端懒取 `ctx.get('settings')` 调 `settings.mutate(NS, ops, revision)`，成功后再 `describe()` 把新 `value` 与 `revision` 原样回传（组件据此刷新）。**不要直连页面的 `form.mutate`**：桌面端这条 settings RPC 的响应回不到插件自己的组件，promise 永不 settle，页面会一直停在“保存中”（2026-12-09 用 Host/Client 双侧日志定位：`configEditor.edit` 374ms 就完成，但客户端连 `mutate.begin` 之后没有任何结果）。Host 的 `dsh-settings` 仍负责列出 namespace（先用 `volatileForm(schema)` 过滤，见上一条）与写入；两处任何一处缺失都表现为“插件页没有配置区”。
+**配置表单（两个独立关口，缺一不可）**：Host 侧 `dsh-plugin-manager` 的 `createConfigProjector()` 把 native schema 投影成 JSON Schema，字段说明来自 `.description()`，数值范围来自 `.min()/.max()/.step()`，枚举来自 union 的 const 列表；volatile 字段额外带 `x-cordis.volatile: true`（2026-12-09 用真实 projector 实测：`acceptsMissing: true`、`limitations: []`，7 个字段均有 description/default/范围/volatile 标记）。但**页面不会自动画表单**：bundle 详情页只渲染插件通过 `plugins.bundle.config` 槽注册的组件（key = 包名，`view: 'page'`）。所以 Client 侧由 `client.js` 注册 `HandoverConfig`：bundle 页只传 `{ view: 'page' }`，组件经 `ctx.get('configForms').get(NS)`（0.3.0 推荐的选查方式；旧壳回退 `ctx.reflect.get`）取表单并 `subscribe` 订阅，`form.state.value` 填 7 个控件，保存时组件把 `ops` + `state.revision` POST 到插件路由 `/dsh-handover/generate?save=1`：Host 端懒取 `ctx.get('settings')` 调 `settings.mutate(NS, ops, revision)`，成功后再 `describe()` 把新 `value` 与 `revision` 原样回传（组件据此刷新）。0.3.0-rc.1 起 `describe()` 直返 `SettingsDescriptor[]`，`describeInto` 用 `settings.writable` getter 取可写性，旧版 `{ namespaces }` 形状仍兼容。**不要直连页面的 `form.mutate`**：桌面端这条 settings RPC 的响应回不到插件自己的组件，promise 永不 settle，页面会一直停在“保存中”（2026-12-09 用 Host/Client 双侧日志定位：`configEditor.edit` 374ms 就完成，但客户端连 `mutate.begin` 之后没有任何结果）。Host 的 `dsh-settings` 仍负责列出 namespace（先用 `volatileForm(schema)` 过滤，见上一条）与写入；两处任何一处缺失都表现为“插件页没有配置区”。
 
 ## 12. 隐私、成本与安全
 
@@ -587,7 +592,7 @@ export const Config = Schema.object({
 ```json
 {
   "name": "dsh-handover",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Compress a completed turn into a self-contained task brief and open it as a draft in a new session.",
   "type": "module",
   "exports": {
@@ -596,16 +601,16 @@ export const Config = Schema.object({
     "./icon": "./icon.svg"
   },
   "files": ["index.js", "client.js", "lib", "icon.svg", "cordis.patch.yml", "docs", "README.md"],
-  "engines": { "dsh": ">=0.2.3-alpha.2 <0.3.0" },
+  "engines": { "dsh": ">=0.3.0-rc.1 <0.4.0" },
   "dependencies": {
-    "@deepseek-ai/schemastery": "3.20.0-alpha.1"
+    "@deepseek-ai/schemastery": "3.20.0"
   },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-ui-plugin-manager"]
     }
   }
 }
@@ -619,7 +624,7 @@ export const Config = Schema.object({
       name: 'dsh-handover'
 ```
 
-- `engines.dsh` 下界严格用运行时版本 `0.2.3-alpha.2`（含 prerelease 后缀）。
+- `engines.dsh` 下界严格用运行时版本 `0.3.0-rc.1`（含 prerelease 后缀）；上限 `<0.4.0`。
 - `dsh.client.inject` 只用于激活顺序，不是模块依赖；slot 注册用 `slots.inject` 应对晚声明。
 - 交付清单：文案内联在 `client.js`（`locale.register` 的 `zh`/`en` 字典，不再拆 JSON）、原创 `icon.svg`；`docs/DETAIL.md` + `docs/preview.svg` 可选。
 - 列表标题：`Handover` / 「会话交接」；描述必须写清「会多一次模型请求」和「只生成草稿、不发送」。
@@ -648,7 +653,7 @@ export const Config = Schema.object({
 9. 英文界面 → 按钮、错误文案与弹窗为英文；插件详情页标题/描述正确。
 10. 只读/归档会话的旧回合 → 仍可交接（`readSession` 不要求 live；归档不会把会话移出 `workspace.sessionIds`）。
 11. 刷新页面后，插件管理 → `dsh-handover` 详情页 → 配置区出现 7 个字段（数字框带 min/max，`draftMode` / `language` 是下拉）；改 `draftMode` 保存后重新打开值保留；**保存后不重启插件**，下一次交接立即用新值；把 `windowTurns` 填 0 保存应被拒绝并标红该字段。
-12. 若详情页仍无配置区，按两关排查：(a) Client 关 —— 页面是否已加载新 `client.js`（刷新；desktop 还要确认 bundle 启用），slot 名是否写成 `plugins.bundle.config`、key 是否为包名；(b) Host 关 —— `cordis_inspect` 的 Config 目录里 `dsh-handover` 是否列出、`describe()` 的 namespaces 是否含它，7 个字段是否都带 `meta.volatile`（`volatileForm` 对无 volatile 字段的 schema 返回 `undefined`，namespace 被静默跳过）。
+12. 若详情页仍无配置区，按两关排查：(a) Client 关 —— 页面是否已加载新 `client.js`（刷新；desktop 还要确认 bundle 启用），slot 名是否写成 `plugins.bundle.config`、key 是否为包名；(b) Host 关 —— `cordis_inspect` 的 Config 目录里 `dsh-handover` 是否列出、`describe()` 返回的数组里是否有 `ns === 'dsh-handover'`（0.3.0-rc.1 起直返数组，0.2.x 为 `{ namespaces }`），7 个字段是否都带 `meta.volatile`（`volatileForm` 对无 volatile 字段的 schema 返回 `undefined`，namespace 被静默跳过）。
 13. 弹窗输入 0 / 101 / 1.5 → 行内报错、弹窗不关闭、不调用模型；输入框留空确认 → 使用配置里的 `windowTurns`。
 14. 同一页面第二次打开弹窗 → 预填上次明确选择的轮数；点「跟随设置」清空后确认 → 回到配置默认。
 
@@ -683,7 +688,7 @@ export const Config = Schema.object({
 | 插件页不自动渲染 Host 表单，依赖 `plugins.bundle.config` 槽与 `ctx.configForms` 服务 | 槽名/契约变动、`configForms` 服务缺失或 client bundle 未加载时配置区消失 | 渲染 smoke test（`test/client.test.mjs`，含服务兜底路径）；未就绪时组件给出「配置加载中/不可用」提示；§14 第 11/12 条按两关排查 |
 | volatile 字段保存后被当成普通值用（ref 泄漏进摘要/缓存键/LLM 参数） | 运行期出现 `[object Object]` 或 `cacheKey` 失真 | `resolveConfig` 用 `Symbol.for('cosmokit.volatile.write')` 识别引用并 `.get()`；`handle` 在请求开头拍一次快照 |
 | 本地 `link:` 安装时依赖缺失，或 pnpm junction 不被 Node ESM 展开 | Host 启动报找不到 `@deepseek-ai/schemastery` / `cosmokit` | README 写明本地开发需 `pnpm install`；仓库用 `pnpm-workspace.yaml` 的 `nodeLinker: hoisted`；发布前用 `npm pack` 校验依赖已声明 |
-| `schemastery` 版本与 DSH 运行时漂移 | schema 节点协议或校验语义不一致，表单投影出错 | 精确锁 `3.20.0-alpha.1`；升级 DSH 时同步升级并重跑 schema 测试 |
+| `schemastery` 版本与 DSH 运行时漂移 | schema 节点协议或校验语义不一致，表单投影出错 | 精确锁 `3.20.0`；升级 DSH 时同步升级并重跑 schema 测试 |
 | v0.2 校验变严，旧配置越界时插件不再激活 | 升级后插件「消失」 | 错误文案带 `$.字段` 与期望值；README 的配置表标明范围；`resolveConfig` 仍兜底运行期调用 |
 | 生成任务书本身消耗额度 | 用户意外花费 | 仅手动触发；按钮 title 明示「会调用一次模型」；README 与详情页写明 |
 | 轮数弹窗的 `position: fixed` 遮罩被祖先 `transform/filter` 改变定位上下文 | 遮罩只盖住局部或位置偏移 | v0.3 实测回合尾部链路无 transform；若后续平台改动导致偏移，改用 `shell.overlay` 槽渲染弹窗 |
@@ -715,7 +720,6 @@ Content-Type: application/json
 ```json
 { "ok": false, "code": "no-model", "message": "No model route recorded in this session and no default selection is available." }
 ```
-
 
 
 

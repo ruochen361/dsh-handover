@@ -1,16 +1,16 @@
 # AGENTS.md
 
-本文件给在本仓库工作的编码代理。动手前先读这里，再读 `docs/DESIGN.md`（§5 平台契约、§7 Host、§10 Client、§11 配置、§16 风险）与 `docs/CHANGELOG.md`。**DESIGN 里的平台结论都来自实机验证（0.3.0-rc.1），不要凭 DSH 常识推翻；要推翻先拿出证据。**
+本文件给在本仓库工作的编码代理。动手前先读这里，再读 `docs/DESIGN.md`（§5 平台契约、§7 Host、§10 Client、§11 配置、§16 风险）与 `docs/CHANGELOG.md`。**DESIGN 里的平台结论都来自实机验证（现基线 0.3.0-rc.3），不要凭 DSH 常识推翻；要推翻先拿出证据。**
 
 ## 项目
 
-`dsh-handover` 是 DeepSeek Harness（DSH）插件：把一轮**已结束**的对话折叠成一份自包含的六段式任务书（目标 / 已完成 / 未完成 / 关键文件与位置 / 约束与偏好 / 验收标准），写进一个新会话的**输入框草稿**并跳过去——不自动发送、不动原会话。点击「交接」时先弹窗选择折叠最近几轮（留空用配置默认）。当前版本 **v0.3.1**，要求 DSH `>=0.3.0-rc.1 <0.4.0`。
+`dsh-handover` 是 DeepSeek Harness（DSH）插件：把一轮**已结束**的对话折叠成一份自包含的六段式任务书（目标 / 已完成 / 未完成 / 关键文件与位置 / 约束与偏好 / 验收标准），先放进可编辑的**预览层**，用户确认「写入新会话」后才写进新会话的**输入框草稿**并跳过去——不自动发送、不动原会话。点击「交接」时先弹窗选择折叠最近几轮（留空用配置默认）。当前版本 **v0.4.0**，要求 DSH `>=0.3.0-rc.3 <0.4.0`。
 
 三个半边：
 
 - **Host** `index.js`：ESM 入口，`POST /dsh-handover/generate`（可选 `windowTurns` 覆盖单次折叠窗口；含 `?save=1` / `?describe=1` 配置代理）、单飞、成功缓存、取消/超时、错误映射；依赖 `webServer` `sessionQuery` `llm`。
 - **纯逻辑** `lib/digest.mjs`（事件 → 素材文本 + 统计）、`lib/prompt.mjs`（system prompt / 模板 / 清洗）、`lib/config.mjs`（`CONFIG_DEFAULTS` / `LIMITS` / schemastery `Config` / `resolveConfig`）：不碰 ctx、网络、文件，可单测。
-- **浏览器半** `client.js`：`window.__ModuleLoader__.load(...)`，负责回合尾部「交接」按钮、轮数选择弹窗、六态状态机、请求、`connectWorkspace → retain → requestDraftInitialization → openSession` 的草稿写入，以及插件页的配置表单。
+- **浏览器半** `client.js`：`window.__ModuleLoader__.load(...)`，负责回合尾部「交接」按钮、轮数选择弹窗、状态机（`idle` / `choosing` / `loading` / `preview` / `writing` / `done` / `kept` / `error`）、请求、预览层（可编辑 textarea、复制、取消、缺段/计费提示）、`connectWorkspace → retain → requestDraftInitialization → openSession → release` 的草稿写入，以及插件页的配置表单。
 
 安装形态是本地 `link:`；Host 的**唯一运行时依赖**是 `@deepseek-ai/schemastery`，精确锁 `3.20.0`（与 DSH 运行时同版本，不要跟 npm `next`）；不 import 其它 `@deepseek-ai/*`。Client 只 `require('react')`，其余用浏览器原生 API。
 
@@ -49,11 +49,11 @@ npm test        # 8 个文件、84 例，全绿才算改完
 3. **激活校验从严**：越界、小数、未知枚举在激活时抛 `ValidationError`（带 `$.字段` 路径），插件不激活；字段缺省或显式 `null` 取默认；未知键保留在 config 里，但 `resolveConfig` 只取 7 个白名单键。
 4. **配置保存必须走 `?save=1` 的 Host 代理**：桌面端 settings RPC 的响应回不到插件组件，直连页面 `form.mutate` 会让 promise 永不 settle、页面卡「保存中」。代理只接受 `{ op: 'set', path: [已知键] }`、`ops` 非空且不超过 7 条、可带 `expectedRevision`；写完 `describe()` 回传 `value`/`revision`。`settings` 服务缺失回 503 `settings-unavailable`。
 5. **单飞与取消**：同 key（`sessionId:cut:生效windowTurns:draftMode:language:maxDigestChars:maxOutputTokens:timeoutMs`，`windowTurns` 取请求覆盖值或配置值）在飞时复用同一个 Promise；owner 被取消（客户端断开 / 实例 dispose）时等待者收 503 `cancelled`，不能挂到客户端超时。同一会话不同 key 并发 → 429 `busy`。`dispose()` 要 abort 所有在飞 controller。
-6. **截断不交付**：`finish.kind === 'max-tokens'` → 502 `output-truncated`；清洗后 `text.trim().length < 40` → 502 `empty-output`（先判空再补段）；六段缺一由 `ensureHeadings` 补「（未提及）」，**只补标题、不改模型正文**。
+6. **截断不交付**：`finish.kind === 'max-tokens'` → 502 `output-truncated`；清洗后 `text.trim().length < 40` → 502 `empty-output`（先判空再补段）；六段缺一由 `ensureHeadings` 补「（未提及）」，**只补标题、不改模型正文**；成功响应另带 `missing`（`missingHeadings(cleaned)` 的标题数组，完整时 `[]`），只给预览层提示用。
 7. **缓存 key 必须含所有影响产物的配置**（见第 5 条列表，含请求覆盖的 `windowTurns`）；只缓存成功、失败不缓存；TTL 5 分钟、上限 50 条。
 8. **模型解析顺序**：`seq ≤ cut` 的最后一个 `request/header` 的 `data.header.config` → `agentDefaultModel.currentSelection()`（可选服务，缺失不算错）→ 都没有回 422 `no-model`。不要传 `purpose` / `temperature`。
-9. **草稿三态**：只有 `requestDraftInitialization` 返回 `applied` 才 `openSession` 导航；`preserved`（`draftMode: keep`）→ `kept` 状态 + 黄色警告 + 停留原会话；`blocked` → `error`。默认 `append`：`connectWorkspace` 可能复用用户已打字的 blank，覆盖会丢输入、keep 会丢任务书。
-10. **binding 必须自己 `retain`**：`connectWorkspace` 只建 Host 会话、不保留（`navigation.ts:217-219`），所以 `ctx.sessions.binding(newId)` 是 `undefined`。用 `sessions.retain(newId, { source: 'handover', facets: { conversation: true }, signal: AbortSignal.timeout(15_000) })` 拿 binding、`await ref.ready`、`finally` 释放，然后才 `openSession`。
+9. **先预览后落草稿 + 草稿三态**：生成成功先停在 `preview`（可编辑预览层，不建会话、不 retain、不导航；取消/Esc 只关预览、不写 handed 记忆）。只有用户点「写入新会话」/ Ctrl+Enter 才走 `connectWorkspace → retain → requestDraftInitialization → openSession → release`（**先 open 后 release**，反过来新 shell 会从旧草稿种子重建、刚写的文本丢失，rc.3 实测）；写进草稿的 `prompt` 是**预览里的编辑后原文**（不二次清洗、不二次补段）；内容 `trim()` 为空禁用写入；`writing` 期间按钮/取消禁用、`running` 守卫连点只写一次。草稿三态：只有 `requestDraftInitialization` 返回 `applied` 才 `openSession` 导航；`preserved`（`draftMode: keep`）→ `kept` 状态 + 黄色警告 + 停留原会话；`blocked` → `error`。默认 `append`：`connectWorkspace` 可能复用用户已打字的 blank，覆盖会丢输入、keep 会丢任务书。
+10. **binding 必须自己 `retain`**：`connectWorkspace` 只建 Host 会话、不保留（`navigation.ts:217-219`），所以 `ctx.sessions.binding(newId)` 是 `undefined`。用 `sessions.retain(newId, { source: 'handover', facets: { conversation: true }, signal: AbortSignal.timeout(15_000) })` 拿 binding、`await ref.ready`、写草稿，然后 `openSession`（mainView 的 retain 接手、同一 binding/shell），**之后**才释放本地引用（`finally` 兜底）。先 release 会让 scope retire，openSession 新建的 shell 从 localStorage 旧草稿种子重建——2026-12-17 实测整段新任务书丢失。
 11. **会话身份来自 slot props**：`HandoverButton` 用 `sessionId` prop（session 作用域标准 props），不要读全局「当前会话」（多标签页会串）。按钮只在 `turn.end` 存在且 `turn.status === 'closed'` 时渲染；`status` 缺失时按旧行为只看 `turn.end`。
 12. **路由注册只做一次、重入先注销**：`kind: 'exact'`、显式 `auth: 'required'`；`ctx.inject` 回调可能因依赖消失再出现而重入，先 `unregisterRoute()` 再注册；注册失败只 `console.warn` 不炸宿主。`globalThis[Symbol.for('dsh-handover.host')]` 是进程级单例，新实例 `apply` 时先 `dispose()` 旧实例（DSH 会反复 apply 且不保证 dispose）。
 13. **请求边界**：generate 读体上限 `maxBodyBytes`（默认 64 KiB）、等待 10 s；`?save=1` 读体上限 256 KiB。超时后 `req.resume()` 排空、5 s 未排完 `destroy()`，不要一上来就 destroy（真实 HTTP 下响应还没写出去就 RST）。
@@ -67,7 +67,7 @@ npm test        # 8 个文件、84 例，全绿才算改完
 - 失败要可见：不要静默吞错后继续；客户端把 Host `code` 映射成本地化文案，只有未知 code 才直接显示服务端 message。
 - 测试：成功路径 + 失败/非法请求 + 幂等（双击不重复计费、缓存命中）+ 取消/超时；测试数变了同步 README 与 CHANGELOG。
 - README 面向用户（安装、使用、配置表、隐私与成本）；实现细节进 DESIGN，不要两处各写一半。
-- 查 DSH 自身 API 时先看安装版文档/源码（`dsh-doc` 技能），不要凭记忆；DESIGN §5 的结论对应 0.3.0-rc.1，升级 DSH 后需重新验证。
+- 查 DSH 自身 API 时先看安装版文档/源码（`dsh-doc` 技能），不要凭记忆；DESIGN §5 的结论对应 0.3.0-rc.3（2026-12-17 重核），升级 DSH 后需重新验证。
 
 ## 改动流程
 
@@ -85,17 +85,19 @@ npm test        # 8 个文件、84 例，全绿才算改完
 - **按钮不出现**：先看回合是否 `turn.end` 且 `status === 'closed'`；再看 `conversation.chat.turnTail` 槽是否注册（`id` / `order` / `label`）、client bundle 是否已加载（桌面端 bundle 启用 + 刷新）。
 - **插件页没有配置区**：两关排查——(a) Host 关：`cordis_inspect` 的 Config 目录里有没有 `dsh-handover`，`settings.describe()` 返回的数组里是否有 `ns === 'dsh-handover'`（0.3.0-rc.1 起直返数组，0.2.x 是 `{ namespaces }`）、7 个字段是否都带 `meta.volatile`；(b) Client 关：`plugins.bundle.config` 槽的 `key` 是否等于包名、`ctx.get('configForms')` 是否取到表单（旧壳 `ctx.reflect.get` 兜底；不可用时组件显示「配置加载中/不可用」）。
 - **保存卡「保存中」**：是否绕开了 `?save=1`；`settings` 服务是否可用；`expectedRevision` 是否过期（冲突会回 `{ ok: false, code }` 而不是传输错误）。
-- **交接失败**：看响应 `code`——`no-model`（先在会话里发一条消息）、`busy`（同会话正在生成）、`cancelled`（关页面/插件重载）、`output-truncated`（调大 `maxOutputTokens`）、`timeout`（调大 `timeoutMs`）、`llm-failed`（provider/模型）。
+- **交接失败**：看响应 `code`——`no-model`（先在会话里发一条消息）、`busy`（同会话正在生成）、`cancelled`（关页面/插件重载）、`output-truncated`（调大 `maxOutputTokens`）、`timeout`（调大 `timeoutMs`）、`llm-failed`（provider/模型；**上游 429 限流也落在这里**，先看当前会话自身是否在重试、换个时间再试，别先怀疑契约）。
 - **跳转失败**：`connectWorkspace` / `retain` 抛错（workspace 不含该 `sessionId`、15 s `ref.ready` 超时）；`blocked` 表示草稿写入被拒。
 - **升级后插件「消失」**：v0.2 校验变严，旧配置越界会让插件不激活；启动日志里找 `ValidationError` 的 `$.字段`，改配置或删掉 `cordis.patch.yml` 里的 `config:` 越界项。
 - **`Cannot find package '@deepseek-ai/cosmokit'`**：本地 link 安装缺依赖，在插件目录 `pnpm install`；确认 `pnpm-workspace.yaml` 仍是 `nodeLinker: hoisted`（pnpm 11 不读项目 `.npmrc`）。
 
-## 当前基线（2026-12-13）
+## 当前基线（2026-12-17，平台契约按 DSH 0.3.0-rc.3 重核）
 
-- 版本 0.3.1（未提交、未打 tag）；路由 `POST /dsh-handover/generate`，可选 `windowTurns` 覆盖单次折叠窗口，`?save=1` 保存、`?describe=1` 读配置值（`describe()` 在 0.3.0-rc.1 直返 `SettingsDescriptor[]`，Host 兼容旧形状）。
+- 版本 0.4.0（2026-12-17，F1 + F0）；路由 `POST /dsh-handover/generate`，可选 `windowTurns` 覆盖单次折叠窗口，成功响应 `{ ok, prompt, missing, model, stats, draft }`，`?save=1` 保存、`?describe=1` 读配置值（`describe()` 在 0.3.x 直返 `SettingsDescriptor[]`，Host 兼容旧形状）。
+- 实测运行版本 **DSH `0.3.0-rc.3`**；DESIGN §5.1 是 2026-12-17 按 rc.3 的七项重核结论（settings/configForms/槽位/草稿/retain/readSession/llm 全过；`source:'handover'` 与 `facets` 在 rc.3 类型上不合法但运行时不校验）。
+- 真机验收：F0 已于 2026-12-17 通过——配置区改值保存落盘（`cordis.patch.yml` `windowTurns: 12`）、已结束回合点「交接」→ 选轮数 → 新会话输入框出现六段式任务书且未自动发送、原会话日志未改动；首次失败的 `llm-failed` 已查明为上游 429 限流。F1（预览层）真机验收同日通过（Ctrl+R 载入新 client 后）：点「交接」→ 选 1 轮 → 生成成功停在可编辑预览层，在 textarea 末尾追加 ` XYZZY-3` 后点「写入新会话」→ 新会话输入框草稿为编辑后文本（含 ` XYZZY-3`，未被旧草稿顶掉）、未自动发送。验收中抓到并修掉一个真 bug：先 `release()` 再 `openSession()` 会把 scope retire 掉，新 shell 从 localStorage 旧草稿种子重建、刚写的文本丢失（见硬契约 9/10 与 DESIGN §10.2/§16）——现已改成先 `openSession` 再 `release()`。真机期间上游 429 多次（表现为「生成失败：模型调用失败」），重试/选小轮数才成功，不是契约问题。
 - 配置 7 键默认值：`windowTurns=12`(1–100，弹窗默认值)、`maxDigestChars=30000`(1000–200000)、`maxOutputTokens=8192`(256–200000)、`timeoutMs=90000`(1000–600000)、`maxBodyBytes=65536`(1024–1048576)、`draftMode='append'`、`language='auto'`。
 - 常量：成功缓存 5 min / 50 条；读体等待 10 s（save 路由 256 KiB）；模型消息截断 300 字符；未激活告警 5 s；`sessionId` ≤ 200；客户端请求超时 120 s；`retain` 超时 15 s；输出 < 40 字符视为空；弹窗轮数范围 1–100。
 - 测试 84 例 / 8 文件（`client` 9、`config` 4、`digest` 12、`host-route` 32、`locale` 4、`prompt` 4、`route` 8、`schema` 10，含 `describe` 旧形状兼容 1 例）。
-- 依赖：`@deepseek-ai/schemastery` 精确 `3.20.0`；`engines.dsh = ">=0.3.0-rc.1 <0.4.0"`。
+- 依赖：`@deepseek-ai/schemastery` 精确 `3.20.0`；`engines.dsh = ">=0.3.0-rc.3 <0.4.0"`。
 - 已知限制：只接已结束回合；不跨 workspace（`connectWorkspace` 只复用当前 workspace 的 blank）；新会话不继承 preset；不读磁盘文件；不自动发送；`connectWorkspace` 复用失败会留一个空 blank，需用户手动删。
 - 仓库目录 `D:\workspace\dsh-plugins\dsh-handover`，包名同名，profile 里是 `link:` 指向这个目录。

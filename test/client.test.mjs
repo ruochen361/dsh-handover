@@ -360,6 +360,7 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
 
   const registrations = []
   const order = []
+  const drafts = []
   let failOpen = false
   const ctx = {
     slots: {
@@ -375,6 +376,7 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
         const dictionary = {
           pickAllCapped: '最近 {max} 轮',
           pickHintCapped: '当前已有 {available} 个完整回合；单次最多折叠 {max} 轮。',
+          previewModel: '模型：{name}',
         }
         return (key) => dictionary[key] ?? key
       },
@@ -404,8 +406,9 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
     },
     conversation: {
       input: {
-        requestDraftInitialization: () => {
+        requestDraftInitialization: (binding, options) => {
           order.push('draft')
+          drafts.push(options)
           return 'applied'
         },
       },
@@ -526,11 +529,23 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
     const cappedHint = nodes.find(node => node.props.id === 'dsh-handover-pick-hint')
     assert.equal(cappedHint.children.join(''), '当前已有 150 个完整回合；单次最多折叠 100 轮。')
 
-    // 成功路径：先释放 handover retain，再 openSession；导航成功后才标记已交接。
+    // F1：成功路径先停在预览层——不建会话、不 retain、不导航。
     globalThis.fetch = async () => ({
       ok: true,
       status: 200,
-      json: async () => ({ ok: true, prompt: 'task', draft: { mode: 'append' } }),
+      json: async () => ({
+        ok: true,
+        prompt: '## 目标\n\n任务',
+        model: { provider: 'demo', model: 'demo-model' },
+        stats: { turns: 2, elapsedMs: 1200 },
+        missing: ['## 验收标准'],
+        draft: { mode: 'append' },
+      }),
+    })
+    const copied = []
+    Object.defineProperty(globalThis.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (value) => { copied.push(value) } },
     })
     rootProps.sessionId = 's2'
     rootProps.seq = 43
@@ -545,13 +560,73 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
     nodes = render()
     nodes.find(node => node.tag === 'button' && node.children.includes('pickConfirm')).props.onClick()
     await new Promise((resolve) => setTimeout(resolve, 0))
-    assert.deepEqual(order, ['connect', 'retain', 'draft', 'release', 'open'])
+    nodes = render()
+    assert.deepEqual(order, [], 'success must not touch sessions before the user confirms the preview')
+    const previewDialog = nodes.find(
+      node => node.props.role === 'dialog' && node.props['data-dsh-handover-preview'] === 'true',
+    )
+    assert.ok(previewDialog, 'generation success opens the preview dialog')
+    let editor = nodes.find(node => node.tag === 'textarea' && node.props['data-dsh-handover-editor'] === 'true')
+    assert.ok(editor, 'the preview must expose an editable textarea')
+    assert.equal(editor.props.value, '## 目标\n\n任务')
+    const modelLine = nodes.find(node => node.props['data-dsh-handover-model'] === 'true')
+    assert.ok(modelLine, 'the preview shows which model wrote the brief')
+    assert.ok(modelLine.children.join('').includes('demo / demo-model'))
+    assert.ok(nodes.find(node => node.props['data-dsh-handover-missing'] === 'true'))
+    assert.ok(nodes.find(node => node.props['data-dsh-handover-stats'] === 'true'))
+    assert.ok(nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write'))
+
+    // 预览里编辑：草稿写入的是编辑后的文本；复制的是当前编辑后的文本。
+    editor.props.onChange({ target: { value: '## 目标\n\n改过的任务' } })
+    nodes = render()
+    editor = nodes.find(node => node.tag === 'textarea')
+    assert.equal(editor.props.value, '## 目标\n\n改过的任务')
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'copy').props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    nodes = render()
+    assert.deepEqual(copied, ['## 目标\n\n改过的任务'])
+    assert.ok(nodes.find(node => node.props['data-dsh-handover-copied'] === 'ok'))
+
+    // 取消预览：不建会话、不产生 blank，按钮回到可再次交接。
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'cancel').props.onClick()
+    nodes = render()
+    assert.equal(nodes.some(node => node.props.role === 'dialog'), false)
+    assert.deepEqual(order, [])
+    const afterCancel = nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover'] !== undefined)
+    assert.notEqual(afterCancel.props.disabled, true)
+
+    // 再次生成：清空内容时不能写入；确认后写进去的是编辑后的文本。
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover'] !== undefined).props.onClick()
+    nodes = render()
+    nodes.find(node => node.tag === 'button' && node.children.includes('pickConfirm')).props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    nodes = render()
+    nodes.find(node => node.tag === 'textarea').props.onChange({ target: { value: '   ' } })
+    nodes = render()
+    let writeButton = nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write')
+    assert.equal(writeButton.props.disabled, true, 'an empty brief must not be written')
+    assert.ok(nodes.find(node => node.props['data-dsh-handover-empty'] === 'true'))
+    nodes.find(node => node.tag === 'textarea').props.onChange({ target: { value: '## 目标\n\n改过的任务' } })
+    nodes = render()
+    writeButton = nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write')
+    assert.equal(writeButton.props.disabled, false)
+    // 连点两次只建一个会话、只写一次草稿。
+    writeButton.props.onClick()
+    writeButton.props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.deepEqual(order, ['connect', 'retain', 'draft', 'open', 'release'])
+    assert.equal(drafts.length, 1, 'a double click must not write two briefs')
+    assert.equal(drafts[0].prompt, '## 目标\n\n改过的任务')
+    assert.equal(drafts[0].whenDraftExists, 'append')
     nodes = render()
     const doneButton = nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover'] !== undefined)
     assert.equal(doneButton.props['data-dsh-handover'], 'done')
+    assert.equal(nodes.some(node => node.props.role === 'dialog'), false)
 
     // openSession 抛错时不能留下 handed 标记；重挂载后应仍是可交接状态。
     order.length = 0
+    drafts.length = 0
     failOpen = true
     rootProps.sessionId = 's3'
     rootProps.seq = 44
@@ -566,7 +641,12 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
     nodes = render()
     nodes.find(node => node.tag === 'button' && node.children.includes('pickConfirm')).props.onClick()
     await new Promise((resolve) => setTimeout(resolve, 0))
-    assert.deepEqual(order, ['connect', 'retain', 'draft', 'release', 'open'])
+    nodes = render()
+    assert.deepEqual(order, [])
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write').props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.deepEqual(order, ['connect', 'retain', 'draft', 'open', 'release'])
     states = []
     refs = []
     stateIndex = 0

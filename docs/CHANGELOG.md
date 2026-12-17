@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## v0.4.0 — 2026-12-17（生成后先预览可编辑，再写入新会话；按 DSH 0.3.0-rc.3 复核）
+
+### 预览后再落草稿（F1）
+
+- 生成成功后不再直接跳到新会话：先进入**可编辑预览层**（`role="dialog"`，`data-dsh-handover-preview`）。任务书放在纯文本 `textarea` 里，标出模型名、素材统计、素材未提及的段落（已补「（未提及）」）与计费提示；支持「复制」、「取消」、`Esc`、点遮罩。
+- 预览里编辑的文字即时生效；点「写入新会话」或 `Ctrl+Enter` 才 `connectWorkspace → retain → requestDraftInitialization → openSession → release`。写入的是**编辑后文本原文**：不二次清洗、不二次补段；内容删空时「写入新会话」与「复制」禁用。写入中（`writing`）按钮、取消禁用，连点只建一次会话。在这一步之前取消预览不会建会话或产生 blank（模型调用已发生并计费，预览层写明）。
+- **实测修正（rc.3 真机验收抓到）**：写草稿后必须先 `openSession` 再 `release()`。先释放本地 retain 会让该会话的 scope 立即 retire（refcount 归零），`openSession` 用 mainView 再 retain 时 materialize 出新 binding，新 shell 从 localStorage 里的旧草稿种子重建，刚写入（含用户编辑）的文本被旧值顶掉。同一会话的多次 retain 共享同一 scope/binding/shell，先 open 后 release 就不会重建。测试期望同步为 `['connect','retain','draft','open','release']`。
+- 状态机新增 `preview` / `writing` 两态；`done` 只在草稿 `applied` 且 `openSession` 未抛错后出现。
+- **Host 协议**：成功响应新增 `missing`（`missingHeadings(cleaned)` 的缺失段落标题数组，完整时为 `[]`），`prompt` 仍是补段后的正文。请求、错误码与配置键不变（仍是 7 个配置键）。
+
+### 平台基线（F0：按 DSH 0.3.0-rc.3 复核）
+
+- §5 七项平台契约逐条重核并记录差异（settings `describe()` 直返数组且无 `writable`；`configForms` 不在 Client 服务目录但真实存在、`ConfigForm` 新增 `set/unset/mutate`；`turnTail` 的 `TurnLocation.status`；草稿三态；`sessions.retain` 的 `source` 交叉联合与空 `facets`；`connectWorkspace`；`sessionQuery.readSession` / `llm.stream`）。
+- 真机验收：rc.3 上 `configForms` 取到表单、插件页 7 字段可见可保存；已结束回合点「交接」→ 选轮数 → 生成成功 → 新会话草稿出现且未发送、原会话日志未改动。首次 `llm-failed` 查明是上游 429 限流。
+- `engines.dsh` 下界提到 `>=0.3.0-rc.3 <0.4.0`（rc.1/rc.2 用户须先升级 DSH）；依赖仍是精确锁定的 `@deepseek-ai/schemastery@3.20.0`。
+- 测试 84 例 / 8 文件（数量不变，改动 `client` 与 `host-route` 中既有用例覆盖预览层与 `missing`）。
+
 ## v0.3.1 — 2026-12-13（适配 DSH 0.3.0-rc.1）
 
 - `engines.dsh` 改为 `>=0.3.0-rc.1 <0.4.0`；`@deepseek-ai/schemastery` 跟随运行时的 `~3.20.0` 锁到 `3.20.0`（0.2.x 用户请留在 v0.3.0）。

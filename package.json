@@ -1,6 +1,6 @@
 {
   "name": "dsh-handover",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Compress a completed turn into a self-contained task brief and open it as a draft in a new session.",
   "keywords": [
     "dsh",
@@ -36,7 +36,7 @@
     "AGENTS.md"
   ],
   "engines": {
-    "dsh": ">=0.3.0-rc.1 <0.4.0"
+    "dsh": ">=0.3.0-rc.3 <0.4.0"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "3.20.0"

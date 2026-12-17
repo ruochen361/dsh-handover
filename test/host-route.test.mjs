@@ -353,6 +353,7 @@ test('generates a brief from a complete turn', async () => {
     assert.equal(res.json.stats.files, 1)
     assert.ok(res.json.stats.chars > 0)
     assert.equal(typeof res.json.stats.elapsedMs, 'number')
+    assert.deepEqual(res.json.missing, [])
 
     const options = host.calls.options[0]
     assert.equal(options.provider, 'deepseek')
@@ -619,6 +620,7 @@ test('fills a missing mandatory section with （未提及）', async () => {
     const res = await post(host.url, { sessionId: 's1' })
     assert.equal(res.status, 200)
     assert.match(res.json.prompt, /## 验收标准\n（未提及）$/)
+    assert.deepEqual(res.json.missing, ['## 验收标准'])
   } finally {
     shutdown()
   }

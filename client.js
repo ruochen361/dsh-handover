@@ -25,6 +25,7 @@ window.__ModuleLoader__.load({
     const MIN_TURNS = 1
     const MAX_TURNS = 100
     const PICK_TITLE_ID = 'dsh-handover-pick-title'
+    const PREVIEW_TITLE_ID = 'dsh-handover-preview-title'
 
     const ZH = {
       action: '交接',
@@ -41,6 +42,19 @@ window.__ModuleLoader__.load({
       pickDefault: '跟随设置',
       pickCancel: '取消',
       pickConfirm: '开始交接',
+      previewTitle: '预览任务书',
+      previewIntro: '模型生成的任务书如下，可以直接修改。确认后写进新会话的输入框草稿，不会自动发送。',
+      previewModel: '模型：{name}',
+      previewStats: '素材 {turns} 个回合 · 用时 {seconds}s',
+      previewMissing: '素材未提及：{sections}（已按模板补「（未提及）」）',
+      previewCost: '本次模型调用已计费；取消预览不会退回。',
+      previewCopy: '复制',
+      previewCopied: '已复制',
+      previewCopyFailed: '复制失败，请手动全选复制',
+      previewWrite: '写入新会话',
+      previewWriting: '写入中…',
+      previewing: '预览中',
+      previewEmpty: '内容为空，无法写入',
       loading: '生成中',
       done: '已交接',
       kept: '已有草稿，任务书未写入',
@@ -110,6 +124,19 @@ window.__ModuleLoader__.load({
       pickDefault: 'Use setting',
       pickCancel: 'Cancel',
       pickConfirm: 'Start handover',
+      previewTitle: 'Preview the brief',
+      previewIntro: 'This is the model\'s brief — edit it freely. Confirming writes it into a new session\'s input draft; nothing is sent automatically.',
+      previewModel: 'Model: {name}',
+      previewStats: '{turns} source turns · {seconds}s',
+      previewMissing: 'Not covered by the source: {sections} (the template fills these with its "not mentioned" placeholder)',
+      previewCost: 'The model call has already been billed; cancelling the preview does not refund it.',
+      previewCopy: 'Copy',
+      previewCopied: 'Copied',
+      previewCopyFailed: 'Copy failed — select the text and copy it manually',
+      previewWrite: 'Write to new session',
+      previewWriting: 'Writing…',
+      previewing: 'Previewing',
+      previewEmpty: 'The brief is empty; nothing to write',
       loading: 'Generating',
       done: 'Handed over',
       kept: 'A draft already exists; brief not written',
@@ -338,6 +365,34 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // 预览层：同一套遮罩/面板底色，但更宽、可滚动，正文是可编辑的纯文本。
+    const previewOverlayStyle = { ...pickOverlayStyle }
+    const previewPanelStyle = {
+      ...pickPanelStyle,
+      width: 'min(760px, 100%)',
+      maxHeight: '88vh',
+      display: 'flex',
+      flexDirection: 'column',
+      boxSizing: 'border-box',
+    }
+    const previewEditorStyle = {
+      width: '100%',
+      boxSizing: 'border-box',
+      minHeight: 'min(44vh, 420px)',
+      maxHeight: '52vh',
+      resize: 'vertical',
+      padding: '10px 12px',
+      fontSize: 13,
+      lineHeight: '20px',
+      fontFamily: 'inherit',
+      color: 'var(--dsw-alias-label-primary, #1f2329)',
+      background: 'var(--dsw-alias-bg-primary, #fff)',
+      border: '1px solid var(--dsw-alias-border-secondary, #d0d5dd)',
+      borderRadius: 8,
+      outline: 'none',
+      whiteSpace: 'pre-wrap',
+    }
+
     function cfgMessage(key) {
       return React.createElement('div', { style: cfgNoteStyle }, text(key))
     }
@@ -541,6 +596,8 @@ window.__ModuleLoader__.load({
       const alive = useRef(true)
       const running = useRef(false)
       const flight = useRef(null)
+      const [preview, setPreview] = useState(null)
+      const [copied, setCopied] = useState(null)
 
       // 当前回合号 = 到本回合为止的完整回合数；用于「全部」与提示文案。
       const availableTurns = Number.isInteger(turn?.turn) && turn.turn > 0 ? turn.turn : 1
@@ -642,7 +699,72 @@ window.__ModuleLoader__.load({
             setPhase('error')
             return
           }
+          // §10.3：生成成功先停在预览层；确认之前不建会话、不 retain、不导航。
+          setPreview({
+            text: typeof payload.prompt === 'string' ? payload.prompt : '',
+            draftMode: payload.draft?.mode ?? 'append',
+            model: payload.model ?? null,
+            stats: payload.stats ?? null,
+            missing: Array.isArray(payload.missing) ? payload.missing : [],
+          })
+          setCopied(null)
+          setPhase('preview')
+        } catch (error) {
+          if (!alive.current) return
+          const code = typeof error?.code === 'string' ? error.code : null
+          if (code && text(code) !== code) setReason(code)
+          else if (error?.name === 'AbortError') setReason('errorTimeout')
+          else setReason('errorNetwork')
+          setPhase('error')
+        } finally {
+          clearInterval(ticker)
+          clearTimeout(guard)
+          running.current = false
+          if (flight.current === controller) flight.current = null
+        }
+      }
 
+      function closePreview() {
+        if (running.current) return
+        setPreview(null)
+        setCopied(null)
+        setPhase('idle')
+      }
+
+      function updatePreviewText(value) {
+        setPreview((current) => (current === null ? current : { ...current, text: value }))
+        setCopied(null)
+      }
+
+      function copyPreview() {
+        const value = preview?.text ?? ''
+        if (value === '') return
+        try {
+          const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined
+          if (!clipboard || typeof clipboard.writeText !== 'function') {
+            setCopied('failed')
+            return
+          }
+          Promise.resolve(clipboard.writeText(value)).then(
+            () => { if (alive.current) setCopied('ok') },
+            () => { if (alive.current) setCopied('failed') },
+          )
+        } catch {
+          setCopied('failed')
+        }
+      }
+
+      // §10.4：确认后才建新会话 → retain → 写草稿 → 释放 → 导航。
+      // 写进去的是预览里编辑后的文本原样，Host 不再看到编辑结果。
+      async function commitPreview() {
+        if (running.current || preview === null) return
+        const finalText = preview.text
+        const draftMode = preview.draftMode
+        if (finalText.trim() === '') return
+        running.current = true
+        setPhase('writing')
+        setReason(null)
+        try {
           const ctx = host.ctx
           const uiWorkspace = ctx?.uiWorkspace
           const sessions = ctx?.sessions
@@ -681,19 +803,25 @@ window.__ModuleLoader__.load({
             }
             if (!alive.current) return
             const result = conversation.input.requestDraftInitialization(ref.binding, {
-              prompt: payload.prompt,
-              whenDraftExists: payload.draft?.mode ?? 'append',
+              prompt: finalText,
+              whenDraftExists: draftMode,
             })
             if (result === 'blocked') failure('errorDraftBlocked')
             if (result === 'preserved') {
+              setPreview(null)
+              setCopied(null)
               setPhase('kept')
               return
             }
-            // 先释放 handover 的 retain，再导航；openSession 内部会自己 retain mainView。
-            releaseRef()
+            // 先导航、后释放 handover 的 retain：openSession 内部会自己 retain mainView，
+            // 同一会话的 retain 共享同一个 scope/binding/shell；rc.3 实测若先释放，
+            // 主视图的 shell 会从旧草稿种子重建，刚写进去的文本丢失。
             uiWorkspace.openSession(newId)
+            releaseRef()
             // 只有导航成功才标记已交接，避免 openSession 抛错后重挂载误显示“已交接”。
             deliveredCuts.add(deliveredKey)
+            setPreview(null)
+            setCopied(null)
             setHanded(true)
             setPhase('done')
           } finally {
@@ -705,42 +833,51 @@ window.__ModuleLoader__.load({
           if (code && text(code) !== code) setReason(code)
           else if (error?.name === 'AbortError') setReason('errorTimeout')
           else setReason('errorNetwork')
+          setPreview(null)
+          setCopied(null)
           setPhase('error')
         } finally {
-          clearInterval(ticker)
-          clearTimeout(guard)
           running.current = false
-          if (flight.current === controller) flight.current = null
         }
       }
 
       const doneLike = phase === 'done' || (phase === 'idle' && handed)
       const label = phase === 'loading'
         ? `${text('loading')} · ${elapsed}s`
+        : phase === 'writing'
+          ? text('previewWriting')
+          : phase === 'preview'
+            ? text('previewing')
+            : doneLike
+              ? text('done')
+              : phase === 'kept'
+                ? text('kept')
+                : phase === 'error'
+                  ? `${text('error')}${text('errorSep')}${text(reason ?? 'errorLlmFailed')}${text('retrySuffix')}`
+                  : text('action')
+
+      const title = phase === 'preview' || phase === 'writing'
+        ? text('previewTitle')
         : doneLike
           ? text('done')
           : phase === 'kept'
-            ? text('kept')
+            ? `${text('kept')}${text('keptHint')}`
             : phase === 'error'
-              ? `${text('error')}${text('errorSep')}${text(reason ?? 'errorLlmFailed')}${text('retrySuffix')}`
-              : text('action')
+              ? `${text('error')}${text('errorSep')}${text(reason ?? 'errorLlmFailed')}${text('retryHint')}`
+              : text('title')
 
-      const title = doneLike
-        ? text('done')
-        : phase === 'kept'
-          ? `${text('kept')}${text('keptHint')}`
-          : phase === 'error'
-            ? `${text('error')}${text('errorSep')}${text(reason ?? 'errorLlmFailed')}${text('retryHint')}`
-            : text('title')
-
-      // done 的 2s 展示窗内也禁点：避免连点两次把同一份任务书 append 两遍。
-      const busy = phase === 'loading' || phase === 'done'
+      // done 的 2s 展示窗与预览层打开期间都禁点：避免连点两次把同一份任务书 append 两遍。
+      const busy = phase === 'loading' || phase === 'done' || preview !== null
       const disabled = busy || choosing
       const button = React.createElement(
         'button',
         {
           type: 'button',
-          'data-dsh-handover': choosing ? 'choosing' : phase === 'idle' && handed ? 'handed' : phase,
+          'data-dsh-handover': choosing
+            ? 'choosing'
+            : preview !== null
+              ? (phase === 'writing' ? 'writing' : 'preview')
+              : phase === 'idle' && handed ? 'handed' : phase,
           disabled,
           'aria-busy': busy ? 'true' : undefined,
           title,
@@ -763,9 +900,7 @@ window.__ModuleLoader__.load({
         label,
       )
 
-      if (!choosing) return button
-
-      const dialog = React.createElement(
+      const chooserDialog = choosing ? React.createElement(
         'div',
         {
           style: pickOverlayStyle,
@@ -893,9 +1028,232 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
+      ) : null
+
+      // §10.3 预览层：模型正文的纯文本编辑框，确认前不碰会话。
+      const previewModelName = preview === null || preview.model === null
+        ? ''
+        : [preview.model.provider, preview.model.model]
+          .filter((part) => typeof part === 'string' && part !== '')
+          .join(' / ')
+      const previewModelText = previewModelName === ''
+        ? null
+        : text('previewModel').replace('{name}', previewModelName)
+          + (typeof preview.model.reasoningEffort === 'string' ? ` (${preview.model.reasoningEffort})` : '')
+      const previewStatsLine = preview === null || preview.stats === null
+        || typeof preview.stats?.turns !== 'number'
+        ? null
+        : text('previewStats')
+          .replace('{turns}', String(preview.stats.turns))
+          .replace('{seconds}', ((Number(preview.stats.elapsedMs) || 0) / 1000).toFixed(1))
+      const previewEmpty = preview !== null && preview.text.trim() === ''
+      const writing = phase === 'writing'
+      const previewDialog = preview === null ? null : React.createElement(
+        'div',
+        {
+          'data-dsh-handover-preview-overlay': 'true',
+          style: previewOverlayStyle,
+          onClick: (event) => event.stopPropagation(),
+          onMouseDown: (event) => {
+            event.stopPropagation()
+            if (event.target === event.currentTarget) closePreview()
+          },
+          onKeyDown: (event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation()
+              closePreview()
+            }
+          },
+        },
+        React.createElement(
+          'div',
+          {
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-labelledby': PREVIEW_TITLE_ID,
+            'data-dsh-handover-preview': 'true',
+            style: previewPanelStyle,
+            onClick: (event) => event.stopPropagation(),
+            onMouseDown: (event) => event.stopPropagation(),
+          },
+          React.createElement(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'baseline',
+                justifyContent: 'space-between',
+                gap: 12,
+                marginBottom: 6,
+              },
+            },
+            React.createElement(
+              'div',
+              { id: PREVIEW_TITLE_ID, style: { fontSize: 15, fontWeight: 600 } },
+              text('previewTitle'),
+            ),
+            previewModelText === null
+              ? null
+              : React.createElement(
+                'div',
+                {
+                  'data-dsh-handover-model': 'true',
+                  style: {
+                    fontSize: 12,
+                    color: 'var(--dsw-alias-label-tertiary, #8a8f99)',
+                    whiteSpace: 'nowrap',
+                  },
+                },
+                previewModelText,
+              ),
+          ),
+          React.createElement(
+            'div',
+            { style: { ...cfgHintStyle, lineHeight: '18px', marginBottom: 8 } },
+            text('previewIntro'),
+          ),
+          React.createElement('textarea', {
+            'data-dsh-handover-editor': 'true',
+            'aria-label': text('previewTitle'),
+            value: preview.text,
+            readOnly: writing,
+            spellCheck: false,
+            onChange: (event) => updatePreviewText(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault()
+                commitPreview()
+              }
+            },
+            style: previewEditorStyle,
+          }),
+          previewStatsLine === null
+            ? null
+            : React.createElement(
+              'div',
+              {
+                'data-dsh-handover-stats': 'true',
+                style: {
+                  fontSize: 12,
+                  color: 'var(--dsw-alias-label-tertiary, #8a8f99)',
+                  marginTop: 8,
+                },
+              },
+              previewStatsLine,
+            ),
+          preview.missing.length === 0
+            ? null
+            : React.createElement(
+              'div',
+              {
+                'data-dsh-handover-missing': 'true',
+                style: {
+                  fontSize: 12,
+                  lineHeight: '18px',
+                  marginTop: 8,
+                  color: 'var(--dsw-alias-label-warning, #b45309)',
+                },
+              },
+              text('previewMissing').replace(
+                '{sections}',
+                preview.missing
+                  .map((item) => String(item).replace(/^#{1,6}\s*/, ''))
+                  .join(', '),
+              ),
+            ),
+          previewEmpty
+            ? React.createElement(
+              'div',
+              {
+                'data-dsh-handover-empty': 'true',
+                style: {
+                  fontSize: 12,
+                  marginTop: 8,
+                  color: 'var(--dsw-alias-label-warning, #b45309)',
+                },
+              },
+              text('previewEmpty'),
+            )
+            : null,
+          React.createElement(
+            'div',
+            {
+              style: {
+                fontSize: 12,
+                lineHeight: '18px',
+                marginTop: 10,
+                color: 'var(--dsw-alias-label-secondary, #6b6b6b)',
+              },
+            },
+            text('previewCost'),
+          ),
+          React.createElement(
+            'div',
+            {
+              style: {
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'flex-end',
+                flexWrap: 'wrap',
+                gap: 8,
+                marginTop: 14,
+              },
+            },
+            copied === null
+              ? null
+              : React.createElement(
+                'span',
+                {
+                  'data-dsh-handover-copied': copied,
+                  role: 'status',
+                  style: {
+                    fontSize: 12,
+                    marginRight: 'auto',
+                    color: copied === 'failed'
+                      ? 'var(--dsw-alias-label-warning, #b45309)'
+                      : 'var(--dsw-alias-label-secondary, #6b6b6b)',
+                  },
+                },
+                text(copied === 'ok' ? 'previewCopied' : 'previewCopyFailed'),
+              ),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                'data-dsh-handover-action': 'cancel',
+                onClick: closePreview,
+                disabled: writing,
+                style: pickCancelStyle,
+              },
+              text('pickCancel'),
+            ),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                'data-dsh-handover-action': 'copy',
+                onClick: copyPreview,
+                disabled: previewEmpty,
+                style: pickCancelStyle,
+              },
+              text('previewCopy'),
+            ),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                'data-dsh-handover-action': 'write',
+                onClick: commitPreview,
+                disabled: writing || previewEmpty,
+                style: pickConfirmStyle,
+              },
+              writing ? text('previewWriting') : text('previewWrite'),
+            ),
+          ),
+        ),
       )
 
-      return React.createElement(React.Fragment, null, button, dialog)
+      return React.createElement(React.Fragment, null, button, chooserDialog, previewDialog)
     }
 
     // ------------------------------------------------------------------
@@ -957,6 +1315,3 @@ window.__ModuleLoader__.load({
     return { inject: ['slots', 'uiWorkspace', 'locale', 'sessions', 'conversation'], apply }
   },
 })
-
-
-

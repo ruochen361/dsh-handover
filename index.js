@@ -446,12 +446,14 @@ function createInstance(cfg) {
       return errorOutcome(502, 'empty-output', 'the model returned no usable text')
     }
     const prompt = ensureHeadings(cleaned)
+    const missing = missingHeadings(cleaned)
 
     return {
       status: 200,
       payload: {
         ok: true,
         prompt,
+        missing,
         model: model.reasoningEffort === undefined
           ? { provider: model.provider, model: model.model }
           : { provider: model.provider, model: model.model, reasoningEffort: model.reasoningEffort },
@@ -648,4 +650,3 @@ function readJsonBody(req, limit, waitMs) {
     req.on('error', onError)
   })
 }
-

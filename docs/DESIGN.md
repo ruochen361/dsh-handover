@@ -1,8 +1,8 @@
 # dsh-handover · 设计文档
 
-> 版本 0.4.0 · 2026-12-17（2026-12-08 实现 v0.1：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过；同日实现 v0.2：配置迁移到 `Config` + schemastery schema，7 个字段补 `.volatile()`，非法值在激活时报错；2026-12-09 补齐：这版插件页不自动画表单，由 `client.js` 通过 `plugins.bundle.config` 槽自带配置表单；保存走插件自己的 `?save=1` 路由——桌面端 settings RPC 的响应回不到插件组件，直连 `form.mutate` 会永远停在“保存中”；2026-12-11 增加点击交接时的轮数选择弹窗与可选 `windowTurns` 请求覆盖；2026-12-13 适配 DSH 0.3.0-rc.1：`settings.describe()` 改返回数组、客户端 `configForms` 改走 `ctx.get()`、依赖与 `engines` 升版；2026-12-17 v0.4.0：按 DSH 0.3.0-rc.3 复核平台契约（F0）；F1 生成成功后先进可编辑预览层（textarea + 复制 / 取消 / 写入新会话），确认后才建会话写草稿并导航，响应新增 `missing`，`engines.dsh` 下界提到 `>=0.3.0-rc.3`；84 项测试通过）
+> 版本 0.4.1 · 2026-12-18（2026-12-08 实现 v0.1：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过；同日实现 v0.2：配置迁移到 `Config` + schemastery schema，7 个字段补 `.volatile()`，非法值在激活时报错；2026-12-09 补齐：这版插件页不自动画表单，由 `client.js` 通过 `plugins.bundle.config` 槽自带配置表单；保存走插件自己的 `?save=1` 路由——桌面端 settings RPC 的响应回不到插件组件，直连 `form.mutate` 会永远停在“保存中”；2026-12-11 增加点击交接时的轮数选择弹窗与可选 `windowTurns` 请求覆盖；2026-12-13 适配 DSH 0.3.0-rc.1：`settings.describe()` 改返回数组、客户端 `configForms` 改走 `ctx.get()`、依赖与 `engines` 升版；2026-12-17 v0.4.0：按 DSH 0.3.0-rc.3 复核平台契约（F0）；F1 生成成功后先进可编辑预览层（textarea + 复制 / 取消 / 写入新会话），确认后才建会话写草稿并导航，响应新增 `missing`，`engines.dsh` 下界提到 `>=0.3.0-rc.3`；2026-12-18 v0.4.1：F2 缺口提示——预览层把素材未提及段落与写入前自检（缺段 / 空段 / 仍为「（未提及）」）标黄；84 项测试通过）
 > 目标运行时：DSH `0.3.0-rc.3`（`cordis_inspect` Runtime 实测，2026-12-17 复核；§5 全部结论已按 rc.3 重核，与 rc.1 的差异见 §5 末尾）
-> 状态：v0.1 / v0.2 / v0.3 / v0.4 已实现（零构建 ESM bundle，`index.js` / `client.js` / `lib/`），84 项测试全绿；配置表单与预览层已通过 Client 渲染 smoke 测试，配置保存路径为 Host 代理路由，按 §14 清单实测通过
+> 状态：v0.1 / v0.2 / v0.3 / v0.4 / v0.4.1 已实现（零构建 ESM bundle，`index.js` / `client.js` / `lib/`），84 项测试全绿；配置表单与预览层已通过 Client 渲染 smoke 测试，配置保存路径为 Host 代理路由，按 §14 清单实测通过
 
 ## 1. 结论先行
 
@@ -59,7 +59,7 @@ v0.1 范围（必须全部做到）：
    │
    ▼
 [预览层：可编辑的纯文本任务书] ──取消 / Esc──▶ 关闭预览，不建会话（模型调用已计费）
-   │  可编辑、可复制；显示模型名、素材统计、素材未提及的段落、计费提示
+   │  可编辑、可复制；显示模型名、素材统计、素材未提及的段落、写入前缺口自检、计费提示
    │  「写入新会话」或 Ctrl+Enter（内容空白时禁用；双击只写一次）
    ▼
 ctx.uiWorkspace.connectWorkspace(wsId)            // 复用/新建 blank，返回 SessionId
@@ -464,6 +464,7 @@ function HandoverButton({ turn, seq, sessionId }) { … }
   `seq` prop 本身就是该回合的 closing sequence；优先用 `turn.end?.seq`，缺失时退回 `seq`。
   客户端超时 120 s（`AbortSignal.timeout(120_000)`，略大于 Host 的 90 s），避免 Host 正常超时返回前客户端先断开。
 - **生成成功后先停在预览层**（v0.4 / F1）：不建会话、不 retain、不导航。预览层把 `payload.prompt` 放进可编辑的 `textarea`（`data-dsh-handover-editor`），显示模型名（`payload.model.provider / model`）、素材统计（`payload.stats.turns / elapsedMs`）、素材未提及的段落（`payload.missing`，只读列出）与计费提示（「本次模型调用已计费；取消预览不会退回」）。编辑即时写回组件 state；「复制」把当前编辑后的文本交给 `navigator.clipboard.writeText`（不可用或失败时显示失败提示）；「取消」/ Esc / 点遮罩关闭预览回到 `idle`，不调用 `connectWorkspace`；内容为空白（`text.trim() === ''`）时「写入新会话」与「复制」禁用并显示行内提示。写入进草稿的 `prompt` 是预览里的编辑后文本**原文**：不二次清洗、不二次补段；Host 看不到编辑结果。`writing` 阶段按钮与取消禁用，`running` ref 保证连点「写入新会话」只调用一次 `connectWorkspace` / `requestDraftInitialization`。
+- **缺口提示**（v0.4.1 / F2）：预览层里有两处标黄（warning 底色 + 边框，`previewGapStyle`）。① 素材未提及块（`data-dsh-handover-missing="true"`）：`payload.missing` 只读列出模型生成时素材没提到的段落，与 `ensureHeadings` 补的「（未提及）」一一对应。② 写入前自检块：每次渲染用 `briefGaps(preview.text)` 按当前编辑文本重算（不另存 state；`BRIEF_SECTIONS` 与 `lib/prompt.mjs` 的 `BRIEF_HEADINGS` 同序）——正文没有 `## 段名` 行（整段被删）、该段到下一个 `## ` 标题之间 `trim()` 为空、或只剩「（未提及）」都算缺口；有缺口渲染 `data-dsh-handover-gaps="true"` 标黄列出段名并提示「写入新会话后不会自动补齐」；六段齐全渲染 `data-dsh-handover-gaps="none"` 的通过文案；正文为空时不渲染（已有 `data-dsh-handover-empty`）。自检**只提示不阻断**：不禁用写入，也不改写入草稿的文本（仍是编辑后原文）。
 - 组件通过会话作用域的标准 props 拿到 `sessionId`：`SessionStandardProps` 含 `sessionId: SessionId`（`dsh-client-ui-session/src/client/index.ts:148-157`），渲染器把它并入每个 session-scope slot；`TurnTailOwnerProps` 本身只有 `turn/seq/openFile`。不要读全局「当前会话」，多标签页会串。
 - 成功后**不再用 `startSession`**（它返回 `void`，失败只进 Workspace notice，插件拿不到结果）。v0.1 改为显式两步，每一步都是真实 Promise：
 
@@ -523,7 +524,7 @@ function HandoverButton({ turn, seq, sessionId }) { … }
 | `idle` | 初始 / 成功后 2 s 复位 | 「交接」 |
 | `choosing`（叠加在 `idle`/`error` 上，独立 state） | 点击「交接」 | 轮数选择弹窗；按钮禁用、遮罩覆盖页面；确认后进入 `loading`，取消/Esc/点遮罩回到原状态，不调用模型 |
 | `loading` | 弹窗确认 | 「生成中 · Ns」+ 禁用（同组件） |
-| `preview` | 生成成功（`ok: true`） | 预览弹层 `role="dialog"` + `data-dsh-handover-preview`：可编辑任务书、模型名、统计、缺段提示、计费提示；按钮「取消 / 复制 / 写入新会话」与 Ctrl+Enter。此阶段不建会话、不 retain、不导航 |
+| `preview` | 生成成功（`ok: true`） | 预览弹层 `role="dialog"` + `data-dsh-handover-preview`：可编辑任务书、模型名、统计、缺段标黄、写入前自检、计费提示；按钮「取消 / 复制 / 写入新会话」与 Ctrl+Enter。此阶段不建会话、不 retain、不导航 |
 | `writing` | 预览层点「写入新会话」或 Ctrl+Enter | 草稿写入中：`textarea` 只读、取消与写入禁用，按钮显示「写入中…」 |
 | `done` | 草稿 `applied` 且 `openSession` 未抛错 | 「已交接」 |
 | `kept` | 草稿 `preserved`（`keep` 模式，旧草稿保留） | 黄色提示「已有草稿，任务书未写入；清空输入框或改用 append」；停留原会话 |
@@ -536,7 +537,7 @@ function HandoverButton({ turn, seq, sessionId }) { … }
 
 - 同一按钮的重复点击在 `loading` 期间与 `done` 的 2 s 展示窗内都被禁用；不同回合的按钮互不影响，但 Host 的 429 兜底。
 
-- 预览层的状态独立于阶段：`preview = { text, draftMode, model, stats, missing }`（`draftMode` 来自 `payload.draft.mode`）。取消预览只清 `preview` 并回到 `idle`，不写 `deliveredCuts`、不显示「已交接」；再次点「交接」重新选择轮数（Host 5 分钟缓存命中时不重复烧 token，但仍需再次确认预览）。`writing` 期间按钮禁用；`commitPreview` 的 catch 与 `run` 一样把失败映射回 `error`，`openSession` 抛错也不会留下 `handed` 标记。
+- 预览层的状态独立于阶段：`preview = { text, draftMode, model, stats, missing }`（`draftMode` 来自 `payload.draft.mode`）。取消预览只清 `preview` 并回到 `idle`，不写 `deliveredCuts`、不显示「已交接」；再次点「交接」重新选择轮数（Host 5 分钟缓存命中时不重复烧 token，但仍需再次确认预览）。`writing` 期间按钮禁用；`commitPreview` 的 catch 与 `run` 一样把失败映射回 `error`，`openSession` 抛错也不会留下 `handed` 标记。缺口自检 `briefGaps(preview.text)` 每次渲染按当前文本重算（编辑即更新），不另存 state。
 
 - 成功交接后，本页生命周期内把 `(sessionId, endSeq)` 记为已交接：`openSession` 跳去新会话、用户再回到原会话时，该按钮仍显示「已交接」（`data-dsh-handover="handed"`），点击可重新生成（Host 5 分钟缓存命中，不重复烧 token）。刷新页面即清空——状态是会话内的，不落盘。
 - 组件卸载 / 会话切换：`useEffect` cleanup 里 abort 在飞 `fetch`（`flight` ref），迟到的响应直接丢弃。
@@ -625,7 +626,7 @@ export const Config = Schema.object({
 ```json
 {
   "name": "dsh-handover",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Compress a completed turn into a self-contained task brief and open it as a draft in a new session.",
   "type": "module",
   "exports": {
@@ -671,12 +672,12 @@ export const Config = Schema.object({
 3. `route`：方法/Content-Type/体积/坏 JSON/sessionId/endSeq/`windowTurns` 校验；404/422/429/502/504 映射；成功响应 schema。
 4. `config`：`resolveConfig` 默认值、部分覆盖、非法值回退默认（兜底路径）、吃 volatile 引用；`schema`：导出 `Config`、**每个字段 `meta.volatile === true`（表单可见性的前提）**、空配置补全默认、合法覆盖、`resolveConfig` 同时接受普通值与 ref、5 个数字键越界/小数被拒、枚举非法被拒、表单投影元数据（default/min/max/step/description/枚举项）、`simplify` 只留非默认。
 5. `host-route`（真实 HTTP + 伪 ctx）：405/415/体积/坏 JSON/404/空区间/422/成功 schema/缓存/单飞/429/截断/模型报错/超时/`dispose`；**`windowTurns` 覆盖窗口且进入缓存键**；**客户端断开 abort**；**dispose 时 owner 与等待者都收 503 `cancelled`**；**缺段补「（未提及）」**；**成功响应 `missing` 列出缺哪几段**（完整为 `[]`，缺段为标题数组）。
-6. `client`（定义期冒烟）：loader 注册、`inject` 服务清单、slot 顺序与文案、locale 字典覆盖取消/打开超时/弹窗/预览等 key；**有状态 hook 小运行时渲染弹窗并断言请求体里的 `windowTurns`**；**F1 预览层：成功后先进预览不建会话、模型名/统计/缺段渲染、编辑后「复制」拿到编辑文本、取消不建会话、全删空禁用写入、连点「写入新会话」只写一次且写进草稿的是编辑后原文、`requestDraftInitialization` 拿到的 `prompt` 是编辑后文本**。
+6. `client`（定义期冒烟）：loader 注册、`inject` 服务清单、slot 顺序与文案、locale 字典覆盖取消/打开超时/弹窗/预览等 key；**有状态 hook 小运行时渲染弹窗并断言请求体里的 `windowTurns`**；**F1 预览层：成功后先进预览不建会话、模型名/统计/缺段渲染、编辑后「复制」拿到编辑文本、取消不建会话、全删空禁用写入、连点「写入新会话」只写一次且写进草稿的是编辑后原文、`requestDraftInitialization` 拿到的 `prompt` 是编辑后文本**；**F2 缺口自检：缺段标黄列出缺段名、空正文不显示自检、仍是「（未提及）」继续标黄、六段齐全显示通过**。
 
 手工 E2E（安装后，新会话里验证）：
 
 1. 完成一轮 → 回合尾部出现「交接」；未完成回合不出现。
-2. 点击 → 轮数弹窗出现；先点「取消」确认没有网络请求，再选 3 轮确认 → 生成中禁用 → **先出现预览层**（任务书可编辑，模型名 / 素材统计 / 缺段 / 计费提示可见）；点「取消」→ 不建会话、停留原会话；重新生成 → 在预览里编辑文字 → 点「写入新会话」→ 新会话打开，草稿是编辑后的文本原文、覆盖最近 3 轮，**没有自动发送**；预览里全删空 → 「写入新会话」禁用；连点两次「写入新会话」只建一个会话、写一份草稿。
+2. 点击 → 轮数弹窗出现；先点「取消」确认没有网络请求，再选 3 轮确认 → 生成中禁用 → **先出现预览层**（任务书可编辑，模型名 / 素材统计 / 缺段标黄 / 写入前自检 / 计费提示可见）；点「取消」→ 不建会话、停留原会话；重新生成 → 在预览里编辑文字 → 点「写入新会话」→ 新会话打开，草稿是编辑后的文本原文、覆盖最近 3 轮，**没有自动发送**；预览里全删空 → 「写入新会话」禁用；连点两次「写入新会话」只建一个会话、写一份草稿。
 3. 在已有草稿的 blank 里点交接 → 旧文本保留，任务书 append 在后。
 4. 配置 `draftMode: keep` 且 blank 已有草稿 → 黄色警告「任务书未写入」、停留原会话、不导航。
 5. 编辑草稿、换模型、发送 → 新会话能独立继续，不需要旧历史。
@@ -691,6 +692,7 @@ export const Config = Schema.object({
 14. 同一页面第二次打开弹窗 → 预填上次明确选择的轮数；点「跟随设置」清空后确认 → 回到配置默认。
 15. 预览层点「复制」→ 剪贴板里是当前编辑后的文本；改写后再复制 → 拿到最新文本。`Esc`、点遮罩、点「取消」→ 关闭预览，不建会话、不出现 blank。
 16. `missing` 非空时预览层黄色列出缺段名，任务书对应段落仍是「（未提及）」；在预览里删掉整段再写入 → 草稿就是删过的原文，不会被二次补段；写入后按钮变「已交接」，新会话输入框里内容与预览编辑结果逐字一致。
+17. F2 缺口提示：删光某段正文（或把它改成「（未提及）」）→ 自检块标黄列出这段并提示「写入新会话后不会自动补齐」；补回正文 → 该段从自检列表消失；六段都有正文 → 显示「六段齐全，可以写入新会话」。`missing` 的素材缺段块与自检是两回事：补完正文后 `missing` 仍可能显示（历史事实），自检显示齐全；两处都只是提示，不禁用写入、不改草稿文本。
 
 ## 15. 里程碑
 
@@ -700,6 +702,7 @@ export const Config = Schema.object({
 | v0.2 | 配置迁移到 `Config` + schemastery，7 个字段 volatile，非法值激活即报错；插件页由 `client.js` 经 `plugins.bundle.config` 槽自带表单，保存走 `?save=1` Host 代理路由（2026-12-08 起实现，2026-12-09 补齐） |
 | v0.3 | 点击「交接」先弹轮数选择器（预设 / 自定义 1–100 / 跟随设置），请求可选 `windowTurns` 覆盖单次折叠窗口；配置项 `windowTurns` 降为弹窗默认值（2026-12-11） |
 | v0.4 | 按 DSH 0.3.0-rc.3 复核全部平台契约（F0，§5.1）；生成成功后先进**可编辑预览层**（任务书原文、模型名、素材统计、缺段清单、计费提示、复制 / 取消 / 写入新会话），确认后才建会话、写草稿、导航；响应新增 `missing`；`engines.dsh` 下界提到 `>=0.3.0-rc.3`（2026-12-17） |
+| v0.4.1 | F2 缺口提示：预览层标黄素材未提及段落；按当前编辑文本做写入前自检（`briefGaps`：整段缺失 / 空正文 / 仍是「（未提及）」→ 标黄列名，齐全显示通过），只提示不阻断、不改写入文本（2026-12-18） |
 | v2.0 | 跨 workspace 交接（workspace picker）、目标 preset 选择、任务书模板自定义 |
 
 ## 16. 风险与未决
@@ -713,6 +716,7 @@ export const Config = Schema.object({
 | 连点两次「交接」（`draftMode: append` 复用同一 blank） | 草稿里出现两份任务书 | **已缓解**：`running` 守卫 + `done` 2s 展示窗内禁用；更长时间的重复点击视为用户有意重试 |
 | `readSession` 在超大日志上的耗时/内存 | 首字延迟 | 先测 5k 事件会话；必要时改用 `listEvents` 只取元数据 + `readEvent` 分页 |
 | 模型对六节模板的遵从度 | 任务书结构不稳 | **已实现**：`ensureHeadings` 在清洗后补齐缺失小节为「（未提及）」，不把半成品交给用户 |
+| 用户删空某段或把「（未提及）」原样写入新会话 | 新会话里出现空段落 | **已实现（F2）**：预览层写入前自检按当前文本重算，缺段/空段/占位符标黄并写明「写入后不会自动补齐」；只提示不阻止写入（写入的是编辑后原文），占位符判定只认 `trim()` 后整段恰好等于「（未提及）」 |
 | `llm.stream` 在无 agent 上下文时的凭证解析 | 生成失败 | 用当前会话的 provider/model；失败返回 `llm-failed` 并提示用户先在会话里发一条消息 |
 | `turnTail` 的可见性规则 | 按钮出现在不该出现的回合 | **已实现**：`turn.end` + `turn.status === 'closed'` 双重守卫；E2E 第 1 条 |
 | 同源 `fetch` 的凭证传递 | 若失效则每次点击都 401 | 已查清：鉴权走 cookie（桌面端 `dsh-desktop-session`，token 模式 `dsh-auth-*`，HttpOnly/SameSite），同源 fetch 自动携带；实现时用 DevTools 对一条 `auth:'required'` 测试路由确认一次（30 s） |

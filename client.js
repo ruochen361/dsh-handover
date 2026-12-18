@@ -24,6 +24,8 @@ window.__ModuleLoader__.load({
     // Must match LIMITS.windowTurns in lib/config.mjs; the Host rejects anything else.
     const MIN_TURNS = 1
     const MAX_TURNS = 100
+    // Must match BRIEF_HEADINGS in lib/prompt.mjs; used by the preview's gap self-check.
+    const BRIEF_SECTIONS = ['目标', '已完成', '未完成', '关键文件与位置', '约束与偏好', '验收标准']
     const PICK_TITLE_ID = 'dsh-handover-pick-title'
     const PREVIEW_TITLE_ID = 'dsh-handover-preview-title'
 
@@ -46,7 +48,9 @@ window.__ModuleLoader__.load({
       previewIntro: '模型生成的任务书如下，可以直接修改。确认后写进新会话的输入框草稿，不会自动发送。',
       previewModel: '模型：{name}',
       previewStats: '素材 {turns} 个回合 · 用时 {seconds}s',
-      previewMissing: '素材未提及：{sections}（已按模板补「（未提及）」）',
+      previewMissing: '素材未提及：{sections}（生成时已按模板补「（未提及）」，可在上面直接改写）',
+      previewGaps: '写入前自检：{sections} 还没有正文（段落被删掉，或仍是「（未提及）」）——写入新会话后不会自动补齐。',
+      previewGapsOk: '六段齐全，可以写入新会话。',
       previewCost: '本次模型调用已计费；取消预览不会退回。',
       previewCopy: '复制',
       previewCopied: '已复制',
@@ -128,7 +132,9 @@ window.__ModuleLoader__.load({
       previewIntro: 'This is the model\'s brief — edit it freely. Confirming writes it into a new session\'s input draft; nothing is sent automatically.',
       previewModel: 'Model: {name}',
       previewStats: '{turns} source turns · {seconds}s',
-      previewMissing: 'Not covered by the source: {sections} (the template fills these with its "not mentioned" placeholder)',
+      previewMissing: 'Not covered by the source: {sections} (generated as "not mentioned" placeholders; edit them above if you can fill the gap)',
+      previewGaps: 'Pre-write check: {sections} still have no content (section removed, or left as "not mentioned") — writing the draft will not fill them in.',
+      previewGapsOk: 'All six sections have content — ready to write.',
       previewCost: 'The model call has already been billed; cancelling the preview does not refund it.',
       previewCopy: 'Copy',
       previewCopied: 'Copied',
@@ -269,6 +275,32 @@ window.__ModuleLoader__.load({
       return { ok: true, turns }
     }
 
+    /**
+     * 按六段模板自检当前正文：整段缺失、没有正文、或只剩「（未提及）」占位的小节都算缺口。
+     * 只用于预览层的「写入前自检」提示；写入草稿的仍是编辑后原文，不补段。
+     * @param {string} text - 预览里当前的正文。
+     * @returns {string[]} 有缺口的小节名（不带 `## `，按模板顺序）。
+     */
+    function briefGaps(text) {
+      const lines = (typeof text === 'string' ? text : '').split(/\r?\n/)
+      const gaps = []
+      for (const name of BRIEF_SECTIONS) {
+        const index = lines.findIndex((line) => line.trim() === `## ${name}`)
+        if (index === -1) {
+          gaps.push(name)
+          continue
+        }
+        let body = ''
+        for (let i = index + 1; i < lines.length; i += 1) {
+          if (/^##\s/.test(lines[i].trim())) break
+          body += `${lines[i]}\n`
+        }
+        const trimmed = body.trim()
+        if (trimmed === '' || trimmed === '（未提及）') gaps.push(name)
+      }
+      return gaps
+    }
+
     /** SnapshotSelectorHook 必须传选择器；模块级稳定引用避免每次渲染换函数。 */
     const identitySelector = (value) => value
 
@@ -313,6 +345,17 @@ window.__ModuleLoader__.load({
     }
     const cfgRowStyle = { display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 12 }
     const cfgNoteStyle = { fontSize: 12, color: 'var(--dsw-alias-label-secondary, #6b6b6b)' }
+    // 缺口提示统一标黄：底色 + 边框 + warning 字色。
+    const previewGapStyle = {
+      marginTop: 8,
+      padding: '6px 8px',
+      borderRadius: 6,
+      fontSize: 12,
+      lineHeight: '18px',
+      color: 'var(--dsw-alias-label-warning, #b45309)',
+      background: 'rgba(245, 158, 11, 0.12)',
+      border: '1px solid rgba(245, 158, 11, 0.35)',
+    }
 
     // 弹窗用 fixed 覆盖层，不受回合尾部行内布局与换行影响。
     const pickOverlayStyle = {
@@ -1047,6 +1090,7 @@ window.__ModuleLoader__.load({
           .replace('{turns}', String(preview.stats.turns))
           .replace('{seconds}', ((Number(preview.stats.elapsedMs) || 0) / 1000).toFixed(1))
       const previewEmpty = preview !== null && preview.text.trim() === ''
+      const previewGaps = preview === null ? [] : briefGaps(preview.text)
       const writing = phase === 'writing'
       const previewDialog = preview === null ? null : React.createElement(
         'div',
@@ -1147,12 +1191,7 @@ window.__ModuleLoader__.load({
               'div',
               {
                 'data-dsh-handover-missing': 'true',
-                style: {
-                  fontSize: 12,
-                  lineHeight: '18px',
-                  marginTop: 8,
-                  color: 'var(--dsw-alias-label-warning, #b45309)',
-                },
+                style: previewGapStyle,
               },
               text('previewMissing').replace(
                 '{sections}',
@@ -1161,6 +1200,30 @@ window.__ModuleLoader__.load({
                   .join(', '),
               ),
             ),
+          previewEmpty
+            ? null
+            : previewGaps.length === 0
+              ? React.createElement(
+                'div',
+                {
+                  'data-dsh-handover-gaps': 'none',
+                  style: {
+                    marginTop: 8,
+                    fontSize: 12,
+                    lineHeight: '18px',
+                    color: 'var(--dsw-alias-label-tertiary, #8a8f99)',
+                  },
+                },
+                text('previewGapsOk'),
+              )
+              : React.createElement(
+                'div',
+                {
+                  'data-dsh-handover-gaps': 'true',
+                  style: previewGapStyle,
+                },
+                text('previewGaps').replace('{sections}', previewGaps.join('、')),
+              ),
           previewEmpty
             ? React.createElement(
               'div',

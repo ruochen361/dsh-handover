@@ -377,6 +377,9 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
           pickAllCapped: '最近 {max} 轮',
           pickHintCapped: '当前已有 {available} 个完整回合；单次最多折叠 {max} 轮。',
           previewModel: '模型：{name}',
+          previewMissing: '素材未提及：{sections}',
+          previewGaps: '写入前自检：{sections} 还没有正文',
+          previewGapsOk: '六段齐全，可以写入新会话。',
         }
         return (key) => dictionary[key] ?? key
       },
@@ -575,6 +578,14 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
     assert.ok(nodes.find(node => node.props['data-dsh-handover-missing'] === 'true'))
     assert.ok(nodes.find(node => node.props['data-dsh-handover-stats'] === 'true'))
     assert.ok(nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write'))
+    // F2：写入前自检——只列有缺口的小节，有正文的「目标」不算缺口。
+    const gapsAtFirst = nodes.find(node => node.props['data-dsh-handover-gaps'] === 'true')
+    assert.ok(gapsAtFirst, 'a partial brief must show the pre-write gap warning')
+    const gapsText = gapsAtFirst.children.join('')
+    for (const name of ['已完成', '未完成', '关键文件与位置', '约束与偏好', '验收标准']) {
+      assert.ok(gapsText.includes(name), `the gap warning should list ${name} (got: ${JSON.stringify(gapsText)})`)
+    }
+    assert.equal(gapsText.includes('目标'), false, 'a section with content is not a gap')
 
     // 预览里编辑：草稿写入的是编辑后的文本；复制的是当前编辑后的文本。
     editor.props.onChange({ target: { value: '## 目标\n\n改过的任务' } })
@@ -606,6 +617,33 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
     let writeButton = nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write')
     assert.equal(writeButton.props.disabled, true, 'an empty brief must not be written')
     assert.ok(nodes.find(node => node.props['data-dsh-handover-empty'] === 'true'))
+    assert.equal(
+      nodes.some(node => node.props['data-dsh-handover-gaps'] !== undefined),
+      false,
+      'an empty editor shows the empty warning, not a gap list',
+    )
+    nodes.find(node => node.tag === 'textarea').props.onChange({ target: { value: '## 目标\n\n改过的任务' } })
+    nodes = render()
+    // 补成六段后：仍是「（未提及）」的小节继续标黄，填上正文后才显示齐全。
+    const partialFullBrief = [
+      '## 目标', '', '把预览层做出来',
+      '', '## 已完成', '', '生成成功停在预览',
+      '', '## 未完成', '', '（未提及）',
+      '', '## 关键文件与位置', '', 'client.js',
+      '', '## 约束与偏好', '', '不自动发送',
+      '', '## 验收标准', '', 'npm test 全绿',
+    ].join('\n')
+    nodes.find(node => node.tag === 'textarea').props.onChange({ target: { value: partialFullBrief } })
+    nodes = render()
+    const placeholderGap = nodes.find(node => node.props['data-dsh-handover-gaps'] === 'true')
+    assert.ok(placeholderGap, 'a section left as the placeholder must still be flagged')
+    assert.ok(placeholderGap.children.join('').includes('未完成'))
+    assert.equal(placeholderGap.children.join('').includes('验收标准'), false)
+    const filledBrief = partialFullBrief.replace('（未提及）', '真机验收待做')
+    nodes.find(node => node.tag === 'textarea').props.onChange({ target: { value: filledBrief } })
+    nodes = render()
+    assert.ok(nodes.find(node => node.props['data-dsh-handover-gaps'] === 'none'), 'a complete brief passes the gap check')
+    assert.equal(nodes.some(node => node.props['data-dsh-handover-gaps'] === 'true'), false)
     nodes.find(node => node.tag === 'textarea').props.onChange({ target: { value: '## 目标\n\n改过的任务' } })
     nodes = render()
     writeButton = nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write')

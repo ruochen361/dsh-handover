@@ -1,6 +1,6 @@
 {
   "name": "dsh-handover",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Compress a completed turn into a self-contained task brief and open it as a draft in a new session.",
   "keywords": [
     "dsh",
@@ -42,7 +42,7 @@
     "@deepseek-ai/schemastery": "3.20.0"
   },
   "scripts": {
-    "test": "node --test --test-isolation=none test/config.test.mjs test/schema.test.mjs test/prompt.test.mjs test/digest.test.mjs test/route.test.mjs test/host-route.test.mjs test/client.test.mjs test/locale.test.mjs",
+    "test": "node --test --test-isolation=none test/config.test.mjs test/schema.test.mjs test/prompt.test.mjs test/digest.test.mjs test/retry.test.mjs test/route.test.mjs test/host-route.test.mjs test/client.test.mjs test/locale.test.mjs",
     "release": "node scripts/release.mjs"
   },
   "dsh": {

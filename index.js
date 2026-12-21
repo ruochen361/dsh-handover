@@ -4,7 +4,11 @@
  * One POST route turns a completed turn into a self-contained brief:
  *
  *   POST /dsh-handover/generate  { sessionId, endSeq?, windowTurns? }
- *     → readSession → digest → one tool-less llm.stream call → { prompt, model, stats }
+ *     → readSession → digest → tool-less llm.stream call(s) → { prompt, model, stats }
+ *
+ * Failed attempts are retried under the provider's DSH retry policy (the same
+ * policy in-session turns use); a request's timeout covers all attempts and
+ * their backoff waits.
  *
  * The plugin never sends that brief anywhere: the client half writes it into a
  * draft of a new blank session. This route is stateless apart from a short-lived
@@ -14,6 +18,7 @@
 import { CONFIG_DEFAULTS, Config, LIMITS, resolveConfig } from './lib/config.mjs'
 import { foldEvents } from './lib/digest.mjs'
 import { cleanOutput, missingHeadings, systemPromptFor } from './lib/prompt.mjs'
+import { failureFacts, retryDelay } from './lib/retry.mjs'
 
 export { Config }
 
@@ -395,50 +400,73 @@ function createInstance(cfg) {
       timedOut = true
       controller.abort()
     }, config.timeoutMs)
+    const timeoutMessage = `generation exceeded ${config.timeoutMs} ms`
 
+    // 与 DSH 会话内的 dsh-llm-retry 同源：策略归 provider 所有，在注册时解析好。
+    // 每个交接请求只读一次快照；没有该 API（旧 Host）时保持单次尝试。
+    const policy = providerRetryPolicy(sctx, model.provider)
+    let retries = 0
+    let attempts = 0
     let text = ''
     let finish
-    let failure = null
 
     try {
-      const stream = sctx.llm.stream({
-        provider: model.provider,
-        model: model.model,
-        ...(model.reasoningEffort === undefined ? {} : { reasoningEffort: model.reasoningEffort }),
-        system: systemPromptFor(config.language),
-        messages: [{ role: 'user', content: [{ type: 'text', text: digest.markdown }] }],
-        maxTokens: config.maxOutputTokens,
-        signal: controller.signal,
-      })
+      for (;;) {
+        attempts += 1
+        text = ''
+        finish = undefined
+        let thrown = null
 
-      for await (const chunk of stream) {
-        if (chunk.type === 'text-delta') text += chunk.text
-        else if (chunk.type === 'finish') finish = chunk.reason
+        try {
+          const stream = sctx.llm.stream({
+            provider: model.provider,
+            model: model.model,
+            ...(model.reasoningEffort === undefined ? {} : { reasoningEffort: model.reasoningEffort }),
+            system: systemPromptFor(config.language),
+            messages: [{ role: 'user', content: [{ type: 'text', text: digest.markdown }] }],
+            maxTokens: config.maxOutputTokens,
+            signal: controller.signal,
+          })
+
+          for await (const chunk of stream) {
+            if (chunk.type === 'text-delta') text += chunk.text
+            else if (chunk.type === 'finish') finish = chunk.reason
+          }
+        } catch (error) {
+          thrown = error
+        }
+
+        // 一次 attempt 的失败：抛出的异常，或 finish 的 error / aborted。
+        const failed = thrown !== null || finish?.kind === 'error' || finish?.kind === 'aborted'
+        if (!failed) break
+        if (timedOut) return errorOutcome(504, 'timeout', timeoutMessage)
+        if (controller.signal.aborted) return null
+
+        const source = thrown ?? finish.failure
+        const facts = failureFacts(source)
+        const delayMs = retryDelay(policy, facts, retries)
+        if (delayMs === null) {
+          return errorOutcome(502, 'llm-failed', failureMessage(source, attempts))
+        }
+        if (timedOut) return errorOutcome(504, 'timeout', timeoutMessage)
+        if (controller.signal.aborted) return null
+
+        retries += 1
+        console.warn(`[dsh-handover] model request failed (${String(facts.code).slice(0, 80)}); retry ${retries} in ${Math.round(delayMs)} ms`)
+        const waited = await waitForRetry(delayMs, controller.signal)
+        if (!waited) {
+          if (timedOut) return errorOutcome(504, 'timeout', timeoutMessage)
+          return null
+        }
       }
-    } catch (error) {
-      if (timedOut) return errorOutcome(504, 'timeout', `generation exceeded ${config.timeoutMs} ms`)
-      if (controller.signal.aborted) return null
-      failure = error
     } finally {
       clearTimeout(timer)
       inst.controllers.delete(controller)
       outerSignal?.removeEventListener?.('abort', abortFromOuter)
     }
 
-    if (failure !== null) {
-      return errorOutcome(502, 'llm-failed', messageOf(failure))
-    }
-
     if (finish?.kind === 'max-tokens') {
       return errorOutcome(502, 'output-truncated', 'the model hit the output token cap; a truncated brief is never returned')
-    }
-    if (finish?.kind === 'error') {
-      return errorOutcome(502, 'llm-failed', messageOf(finish.failure))
-    }
-    if (finish?.kind === 'aborted') {
-      if (timedOut) return errorOutcome(504, 'timeout', `generation exceeded ${config.timeoutMs} ms`)
-      if (controller.signal.aborted) return null
-      return errorOutcome(502, 'llm-failed', messageOf(finish.failure))
     }
 
     const cleaned = cleanOutput(text)
@@ -464,6 +492,41 @@ function createInstance(cfg) {
   }
 
   return instance
+}
+
+/** Read the provider-owned retry policy; a missing/old Host API means one attempt. */
+function providerRetryPolicy(sctx, provider) {
+  try {
+    const lookup = sctx.llm?.providerRetryPolicy
+    if (typeof lookup !== 'function') return null
+    return lookup.call(sctx.llm, provider) ?? null
+  } catch (error) {
+    console.warn('[dsh-handover] provider retry policy unavailable; running a single attempt:', error instanceof Error ? error.message : String(error))
+    return null
+  }
+}
+
+/** Abortable wait between attempts; true means the timer elapsed. */
+function waitForRetry(delayMs, signal) {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, Math.max(0, delayMs))
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** Keep the original failure text; when retries were attempted, say how many. */
+function failureMessage(value, attempts) {
+  const base = messageOf(value)
+  if (attempts <= 1) return base
+  return `${base} (after ${attempts} attempts)`.slice(0, 300)
 }
 
 /** Resolve the generation model: the session's last header, then the default selection. */

@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## v0.4.2 — 2026-12-19（交接生成按 provider 的 DSH 重试策略自动重试）
+
+### 自动重试
+
+- Host 的 `POST /dsh-handover/generate` 在生成时读取 `ctx.llm.providerRetryPolicy(provider)`，复用当前 provider 在会话内使用的同一套 DSH 重试策略：`normal` 按 `retryableCodes` 与 `maxRetries`，`always` 不看 code 与次数；指数退避、抖动、`providerRetryAfterMs` 的处理与 `dsh-llm-retry` 一致（超过 `maxDelayMs` 的提示在 `normal` 下放弃重试，在 `always` 下退回本地退避）。不新增配置键、不改请求/成功响应字段、`client.js` 无需改动。
+- 只重试抛出的异常或 `finish.kind` 为 `error` / `aborted` 的模型调用；每次尝试重置 `text`，失败前的半截输出不会混入最终任务书。`max-tokens`、`empty-output` 与后处理结果不重试。失败事实经 `failureFacts` 归一化：未知异常 code 为 `UNKNOWN`，`normal` 不会重试。
+- `timeoutMs` 现在是**整次交接**的墙钟上限，覆盖全部尝试与退避等待；退避中的等待能被取消唤醒，客户端断开 / 实例 `dispose` / 超时后立即停止，不再发起下一次调用，并分别回 503 `cancelled` / 504 `timeout`。重试计数在每个 HTTP 请求内从 0 开始，失败不缓存。
+- 重试耗尽或失败不可重试仍回 502 `llm-failed`，保留原错误文案；发生过重试时追加 ` (after N attempts)`（仍截断到 300 字符）。每次失败与退避以 `console.warn` 记一行（仅 code / retry 序号 / 毫秒数，不含会话内容）。
+- **兼容性**：运行时的 `ctx.llm` 没有 `providerRetryPolicy`（旧 Host），或读取策略抛错（告警后）时退回单次尝试，行为与 v0.4.1 一致；`engines.dsh` 不变（`>=0.3.0-rc.3 <0.4.0`）。重试契约按安装的 DSH `0.3.0-rc.4` 的 `dsh-llm` / `dsh-llm-retry` 包源核对，未改 DSH。
+- 代码：新增纯逻辑 `lib/retry.mjs`（`failureFacts` / `retryDelay`），`index.js` 的 `generate` 改为按策略循环；`stats.elapsedMs` 现在包含全部尝试与退避等待。
+
+### 测试与文档
+
+- 测试 100 例 / 9 文件：新增 `test/retry.test.mjs` 8 例（策略分支、退避与抖动、retry-after、畸形策略、失败归一化）；`host-route` 新增 8 例（错误 finish / 抛错后重试成功且丢弃半截输出、次数用尽与跨请求重置 / 失败不缓存、超时覆盖退避、退避中 dispose 取消、无策略 API、策略读取抛错、`always` 重试 AUTH），既有失败用例补「不重试」断言。`npm test` 100 例全绿。
+- DESIGN §5 / §7.5–7.7 / §12 / §14–§17、README（特性、使用、`timeoutMs` 与计费说明）、AGENTS 当前基线同步。
+
 ## v0.4.1 — 2026-12-18（F2 缺口提示：缺段标黄 + 写入前自检）
 
 ### 缺口提示（F2）

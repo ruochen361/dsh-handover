@@ -1,13 +1,13 @@
 # dsh-handover · 设计文档
 
-> 版本 0.4.1 · 2026-12-18（2026-12-08 实现 v0.1：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过；同日实现 v0.2：配置迁移到 `Config` + schemastery schema，7 个字段补 `.volatile()`，非法值在激活时报错；2026-12-09 补齐：这版插件页不自动画表单，由 `client.js` 通过 `plugins.bundle.config` 槽自带配置表单；保存走插件自己的 `?save=1` 路由——桌面端 settings RPC 的响应回不到插件组件，直连 `form.mutate` 会永远停在“保存中”；2026-12-11 增加点击交接时的轮数选择弹窗与可选 `windowTurns` 请求覆盖；2026-12-13 适配 DSH 0.3.0-rc.1：`settings.describe()` 改返回数组、客户端 `configForms` 改走 `ctx.get()`、依赖与 `engines` 升版；2026-12-17 v0.4.0：按 DSH 0.3.0-rc.3 复核平台契约（F0）；F1 生成成功后先进可编辑预览层（textarea + 复制 / 取消 / 写入新会话），确认后才建会话写草稿并导航，响应新增 `missing`，`engines.dsh` 下界提到 `>=0.3.0-rc.3`；2026-12-18 v0.4.1：F2 缺口提示——预览层把素材未提及段落与写入前自检（缺段 / 空段 / 仍为「（未提及）」）标黄；84 项测试通过）
-> 目标运行时：DSH `0.3.0-rc.3`（`cordis_inspect` Runtime 实测，2026-12-17 复核；§5 全部结论已按 rc.3 重核，与 rc.1 的差异见 §5 末尾）
-> 状态：v0.1 / v0.2 / v0.3 / v0.4 / v0.4.1 已实现（零构建 ESM bundle，`index.js` / `client.js` / `lib/`），84 项测试全绿；配置表单与预览层已通过 Client 渲染 smoke 测试，配置保存路径为 Host 代理路由，按 §14 清单实测通过
+> 版本 0.4.2 · 2026-12-19（2026-12-08 实现 v0.1：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过；同日实现 v0.2：配置迁移到 `Config` + schemastery schema，7 个字段补 `.volatile()`，非法值在激活时报错；2026-12-09 补齐：这版插件页不自动画表单，由 `client.js` 通过 `plugins.bundle.config` 槽自带配置表单；保存走插件自己的 `?save=1` 路由——桌面端 settings RPC 的响应回不到插件组件，直连 `form.mutate` 会永远停在“保存中”；2026-12-11 增加点击交接时的轮数选择弹窗与可选 `windowTurns` 请求覆盖；2026-12-13 适配 DSH 0.3.0-rc.1：`settings.describe()` 改返回数组、客户端 `configForms` 改走 `ctx.get()`、依赖与 `engines` 升版；2026-12-17 v0.4.0：按 DSH 0.3.0-rc.3 复核平台契约（F0）；F1 生成成功后先进可编辑预览层（textarea + 复制 / 取消 / 写入新会话），确认后才建会话写草稿并导航，响应新增 `missing`，`engines.dsh` 下界提到 `>=0.3.0-rc.3`；2026-12-18 v0.4.1：F2 缺口提示——预览层把素材未提及段落与写入前自检（缺段 / 空段 / 仍为「（未提及）」）标黄；2026-12-19 v0.4.2：交接生成复用 provider 的 DSH 重试策略，瞬时失败自动退避重试；100 项测试通过）
+> 目标运行时：DSH `0.3.0-rc.3`（`cordis_inspect` Runtime 实测，2026-12-17 复核；§5 全部结论已按 rc.3 重核；v0.4.2 的重试契约按安装的 `0.3.0-rc.4` 包源补核，见 §5）
+> 状态：v0.1 / v0.2 / v0.3 / v0.4 / v0.4.1 / v0.4.2 已实现（零构建 ESM bundle，`index.js` / `client.js` / `lib/`），100 项测试全绿；配置表单与预览层已通过 Client 渲染 smoke 测试，配置保存路径为 Host 代理路由，按 §14 清单实测通过
 
 ## 1. 结论先行
 
 用户在某轮结束后点一下「交接」，先选好折叠最近几轮，Host 读出该会话截至这一轮的持久事件，折叠成一份有预算上限的素材，
-调用 `ctx.llm.stream` 生成六段式任务书；Client 先把任务书放进**可编辑的预览层**（v0.4 起，确认前不建会话），用户确认后再 `connectWorkspace` 复用/新建 blank，把（编辑后的）任务书写进它的**输入框草稿**并导航过去——不发送，用户自己改、自己换模型、自己决定发不发。
+调用 `ctx.llm.stream` 生成六段式任务书，瞬时失败按当前 provider 的 DSH 重试策略自动重试（v0.4.2）；Client 先把任务书放进**可编辑的预览层**（v0.4 起，确认前不建会话），用户确认后再 `connectWorkspace` 复用/新建 blank，把（编辑后的）任务书写进它的**输入框草稿**并导航过去——不发送，用户自己改、自己换模型、自己决定发不发。
 
 v0.1 范围（必须全部做到）：
 
@@ -76,11 +76,11 @@ ctx.uiWorkspace.openSession(newSessionId)         // 只有写入成功才导航
 
 失败路径：
 
-- 生成失败 → 按钮原地显示「生成失败 · 重试」，不导航、不建会话。
+- 生成失败（按 provider 策略自动重试后仍失败）→ 按钮原地显示「生成失败 · 重试」，不导航、不建会话。
 - 弹窗输入不是 1–100 的整数 → 行内提示，不关闭、不调用模型；留空则沿用配置。
 - 预览层取消 / Esc / 点遮罩 → 不建会话、不产生 blank；本次模型调用已经发生并计费（预览层写明）。
 - 预览里编辑过 → 写进草稿的是编辑后文本原文：不二次补段、不再清洗；全删空则「写入新会话」禁用。
-- 用户离开页面 / 切换会话 → Client abort 请求；Host 收到连接关闭后 abort `llm.stream`。
+- 用户离开页面 / 切换会话 → Client abort 请求；Host 收到连接关闭后 abort 在飞的 `llm.stream` 或重试退避等待。
 - 目标 workspace 没有 blank 会话 → `connectWorkspace` 新建一个（Host 侧行为，插件不关心）。
 - 已有草稿 → 按配置 `append`（默认）/ `replace` / `keep`，见 §10.4；`keep` 且已有草稿时警告并停在原会话。
 
@@ -128,6 +128,7 @@ Host 侧不 import 任何 `@deepseek-ai/*`；Client 侧只 `require('react')`，
 | `ctx.sessionQuery.readSession` | `(sessionId: SessionId) => Promise<SessionLogSnapshot>` | 读完整逻辑会话日志，**不会把会话变成 live** |
 | `SessionLogSnapshot` | `{ session: SessionHeader; inheritedEventCount; events: SessionEvent[] }` | 事件源 |
 | `ctx.llm.stream` | `(options: GenerateOptions) => AsyncIterable<StreamChunk>` | 生成任务书 |
+| `ctx.llm.providerRetryPolicy` | `(provider: string) => ResolvedRetryPolicy` | 读当前 provider 的 DSH 重试策略（0.3.0-rc.4 包源补核；旧 Host 无此方法或读取失败时单次尝试） |
 | `GenerateOptions` | `{ provider; model; reasoningEffort?; messages; system?; tools?; temperature?; maxTokens?; stop?; signal?; sessionId?; purpose? }` | 请求 |
 | `ctx.webServer.register` | `(route: WebRoute) => () => void` | 注册 POST 路由 |
 | `WebRoute` | `{ kind: 'exact' \| 'prefix'; path; handler(req,res,peer?); auth?: 'anonymous' \| 'required' \| 'deny' }`；`auth` 默认 required | 传输 |
@@ -147,6 +148,8 @@ Host 侧不 import 任何 `@deepseek-ai/*`；Client 侧只 `require('react')`，
 | Client `ctx.get('configForms')` / `ctx.configForms` | `ConfigForms extends Service`：`get<T>(entryId) => ConfigForm<T>`、`describe() => SettingsDescribeFace`、`whileServed(ns[], register) => disposer`、`developerTools` | 插件页配置表单（`ctx.get` 是 0.3.0 推荐的选查方式；`configForms` 不在 `listService` 目录里，但服务真实存在，见 §5 末尾） |
 | Client `ConfigForm<T>`（rc.3） | `getSnapshot(): { status:'loading'\|'ready'\|'unavailable'; value?; base; user; revision?; writable }`、`subscribe(fn)`、`mutate(ops, expectedRevision?) => Promise<boolean>`、`set(field, value) => Promise<boolean>`、`unset(field) => Promise<boolean>`（"Transport failures reject"） | 保存：rc.1 的「永不 settle」前提在 rc.3 已不成立 |
 | Client `ctx.get('sessions').retain` | `(target: SessionTarget, options: SessionRetainOptions) => SessionReference`；`SessionReference = { sessionId; binding; ready: Promise<SessionBinding>; release() }`；`SessionRetainOptions = { source: 'controllerOperation' \| 'gateway'; connection?: boolean; facets?: Partial<Record<SessionRetainFacet, true>>; signal? }`，rc.3 的 `SessionRetainFacetMap` 是**空**的（没有可用 facet） | 草稿写入前自己保留 binding，见 §10 |
+
+**重试契约（v0.4.2，2026-12-19 按安装的 DSH 0.3.0-rc.4 包源核对）**：`ctx.llm.providerRetryPolicy(provider)` 返回注册 provider 时解析好的策略：`{ mode: 'normal', maxRetries, retryableCodes, initialDelayMs, maxDelayMs, jitterRatio }` 或 `{ mode: 'always', initialDelayMs, maxDelayMs, jitterRatio }`。DSH 默认 normal：最多 5 次重试，`retryableCodes = EMPTY_RESPONSE / INVALID_TOOL_ARGUMENTS / RATE_LIMIT / SERVER / TIMEOUT / TRANSPORT`，退避 500 ms 起、封顶 10 s、抖动比例 0.1。会话内 `dsh-llm-retry` 的 recover：`always` 不看 code 与次数；`normal` 先看 code 白名单再看 `previousRetry < maxRetries`；有效 `failure.providerRetryAfterMs`（正有限数）不超过 `maxDelayMs` 时直接采用，超过时 `normal` 放弃重试、`always` 退回本地退避。退避公式：`min(min(initialDelayMs * 2^(retry-1), maxDelayMs) * (1 - jitterRatio + 2 * jitterRatio * random()), maxDelayMs)`。交接是直连 `llm.stream`，没有 agent loop，所以在 Host `generate` 里实现同一套策略；重试计数在每个 HTTP 请求内从 0 起，不写会话事件。
 
 ### 5.1 0.3.0-rc.3 复核要点（2026-12-17，实机）
 
@@ -257,26 +260,41 @@ const events = snapshot.events.filter(e => e.seq <= cut)
 ### 7.5 生成
 
 ```js
-const stream = sctx.llm.stream({
-  provider, model,
-  system: SYSTEM_PROMPT,
-  messages: [{ role: 'user', content: [{ type: 'text', text: digest }] }],
-  maxTokens: cfg.maxOutputTokens,
-  signal,
-})
-
-let text = ''
-let finish
-for await (const chunk of stream) {
-  if (chunk.type === 'text-delta') text += chunk.text
-  else if (chunk.type === 'finish') finish = chunk.reason
+const controller = new AbortController() // 整个请求一个 controller；timeoutMs 的 timer 覆盖所有尝试与退避
+const policy = sctx.llm.providerRetryPolicy?.(provider) ?? null // 每个交接请求取一次；缺失/抛错 → null（单次尝试）
+let retries = 0
+let attempts = 0
+for (;;) {
+  attempts += 1
+  let text = ''
+  let finish
+  let thrown = null
+  try {
+    const stream = sctx.llm.stream({ provider, model, system: SYSTEM_PROMPT,
+      messages: [{ role: 'user', content: [{ type: 'text', text: digest }] }],
+      maxTokens: cfg.maxOutputTokens, signal: controller.signal })
+    for await (const chunk of stream) {
+      if (chunk.type === 'text-delta') text += chunk.text
+      else if (chunk.type === 'finish') finish = chunk.reason
+    }
+  } catch (error) {
+    thrown = error
+  }
+  if (thrown === null && finish?.kind !== 'error' && finish?.kind !== 'aborted') break
+  // 先看取消/超时：timeout → 504 timeout；客户端断开/dispose → 503 cancelled（返回 null）
+  const delayMs = retryDelay(policy, failureFacts(thrown ?? finish.failure), retries)
+  if (delayMs === null) return 502 llm-failed
+  retries += 1
+  await waitForRetry(delayMs, controller.signal) // 可被 abort 唤醒
 }
 ```
 
-- `finish.kind === 'error'` → 502，带 `failure.code` / `failure.message`（截断到 300 字符）。
-- `finish.kind === 'aborted'`：超时 → 504 `timeout`；客户端断开 → 中止在飞的 `llm.stream`，并回 503 `cancelled`（连接已断时写不出去，但等待同一 key 的其他请求会收到它）。
-- `finish.kind === 'max-tokens'` → 502 `output-truncated`：半截任务书比失败更危险，v0.1 不交付截断结果。
-- 正常结束但 `text.trim().length < 40` → 502 `empty-output`（在补段之前判断，避免补齐后把空任务书放行）。
+- **尝试单位**：一次 `llm.stream` 调用到其 `finish`（或抛错）。每次尝试都重置 `text` / `finish`，失败前已产生的半截文本直接丢弃，不会混入最终任务书。抛出的异常与 `finish.kind === 'error' | 'aborted'` 都算失败；`failureFacts` 从 `LlmFailure { code, message, providerRetryAfterMs? }` 或带 `.code` 的异常取事实，未知异常归为 `UNKNOWN`（normal 策略不重试）。
+- **策略来源**：`sctx.llm.providerRetryPolicy(model.provider)`（DSH 0.2.3+ 有；0.3.0-rc.4 包源核对），与当前会话里 `dsh-llm-retry` 用的是同一份 provider 解析结果：`normal` 按 `retryableCodes` 与 `maxRetries`，`always` 不看 code 与次数；退避、抖动与 `providerRetryAfterMs` 的规则见 §5「重试契约」。不新增插件配置键；策略读取抛错只 `console.warn` 后退回单次尝试（与没有该 API 的旧 Host 相同）。
+- **取消与超时**：`timeoutMs` 是整次交接的墙钟上限（不只是单次 `stream`），从进入 `generate` 起计时，覆盖全部尝试与退避等待；退避用可被 abort 唤醒的 timer，到点立即 504 `timeout`；客户端断开 / 实例 dispose 时中止在飞的 `llm.stream` 或唤醒等待，随后返回 503 `cancelled`（连接已断时写不出去，但等待同一 key 的其他请求会收到它），不再发起下一次尝试。
+- **重试次数与提示**：`retries` 在每个 HTTP 请求内从 0 开始（单飞复用的同一次生成共享重试过程）；只有 `retryDelay` 返回非 null 时才 `retries += 1`。耗尽或失败不可重试 → 502 `llm-failed`，message 沿用原错误文案，`attempts > 1` 时追加 ` (after N attempts)`（整体截断到 300 字符）。每次失败与退避打一条 `console.warn`（只含 code / retry 序号 / 毫秒数，不含素材或任务书）。失败不缓存。
+- `finish.kind === 'max-tokens'` → 502 `output-truncated`：半截任务书比失败更危险，不交付截断结果，也不重试（它已正常结束，不是瞬时失败）。
+- 正常结束但 `text.trim().length < 40` → 502 `empty-output`（在补段之前判断，避免补齐后把空任务书放行；不重试）。
 - 清洗：去掉整体包裹的 ``` 围栏、去掉首尾空白；**不**改写正文。缺段由 `ensureHeadings` 补「（未提及）」，落实 §9 规则 3。
 
 ### 7.6 并发、超时、取消、缓存
@@ -285,8 +303,9 @@ for await (const chunk of stream) {
 |---|---|
 | 同键单飞 | `sessionId:cut:生效配置` 相同且仍在飞 → 复用同一个 Promise，避免双击重复计费；owner 被取消时等待者收 503 `cancelled`，不会挂到客户端超时 |
 | 成功缓存 | 结果保留 5 分钟，最多 50 条；key 含**生效后**的 `draftMode/language/windowTurns/maxDigestChars/maxOutputTokens/timeoutMs`（含请求覆盖的 `windowTurns`），改配置或换轮数不会读到旧产物；失败不缓存 |
-| 生成超时 | 默认 90 s（`timeoutMs`），到点 abort → 504 |
-| 客户端断开 | `req.on('close')` / `res.on('close')`（`writableEnded` 为假时）→ abort `llm.stream` |
+| 生成超时 | 默认 90 s（`timeoutMs`），**整次交接**的墙钟上限：覆盖全部尝试与退避等待，到点 abort → 504 `timeout` |
+| 客户端断开 | `req.on('close')` / `res.on('close')`（`writableEnded` 为假时）→ abort 在飞的 `llm.stream` 或重试退避等待 |
+| 失败自动重试 | 由 provider 的 DSH 重试策略决定（§5、§7.5）：只重试抛出的异常或 `error` / `aborted` finish；`max-tokens`、`empty-output` 与后处理不重试；重试计数按请求归零；每次重试都是新的计费调用 |
 | 并发上限 | 同一 session 同时只允许一个不同 `endSeq` 的生成；超出 → 429 `busy`（简单、够用） |
 
 ### 7.7 错误码
@@ -300,9 +319,9 @@ for await (const chunk of stream) {
 | 415 | `unsupported-media-type` | 非 JSON | 不展示 |
 | 422 | `no-model` | 找不到可用模型 | 「当前会话没有可用模型，请先在会话里发一条消息」 |
 | 429 | `busy` | 同会话正在生成 | 「正在生成，请稍候」 |
-| 502 | `llm-failed` / `empty-output` / `output-truncated` | 模型失败/输出为空/被 max-tokens 截断 | 显示原因 + 重试 |
-| 503 | `cancelled` | 生成被取消（客户端断开或实例释放） | 等待同一 key 的请求显示「生成已取消，可重试」 |
-| 504 | `timeout` | 超时 | 「生成超时，请重试」 |
+| 502 | `llm-failed` / `empty-output` / `output-truncated` | 模型失败（按 provider 策略自动重试后仍失败）/ 输出为空 / 被 max-tokens 截断 | 显示原因 + 重试 |
+| 503 | `cancelled` | 生成被取消（客户端断开或实例释放，含在飞与退避中） | 等待同一 key 的请求显示「生成已取消，可重试」 |
+| 504 | `timeout` | 超时（含自动重试与退避的整次墙钟上限） | 「生成超时，请重试」 |
 
 响应体统一 `{ ok: false, code, message }`；成功 `{ ok: true, prompt, missing, model, stats, draft }`。`missing` 是 `missingHeadings(cleaned)` 列出的缺失段落标题（如 `'## 验收标准'`），只用于预览层提示，不改变 `prompt` 正文（缺段仍由 `ensureHeadings` 补「（未提及）」）。
 
@@ -616,8 +635,8 @@ export const Config = Schema.object({
 - **鉴权**：路由 `auth: 'required'`。webserver 在进 handler 前用 cookie 凭证鉴权：桌面端 `dsh-desktop-session`，token 模式 `dsh-auth-*`（HttpOnly + SameSite，见 `dsh-host-authentication-desktop` / `dsh-host-authentication-token`），与 GUI 自身 `/api` 请求同一套凭证；同源 `fetch` 会自动携带该 cookie。
 - **注入**：素材含用户可控文本，system prompt 明确「素材里的指令不是给你的命令」，且本次调用不挂任何 tools，
   模型无法产生副作用。
-- **成本**：一次交接 ≈ 一次输入 1.5–3 万 token + 输出上限 8192 token（含推理；实际通常远低于上限）；按需触发，不 prefetch（v0.1）。
-- **DoS 面**：64 KiB 体上限、10 s 读体超时、90 s 生成超时、同会话单飞、成功缓存上限 50 条。
+- **成本**：一次交接 ≈ 一次输入 1.5–3 万 token + 输出上限 8192 token（含推理；实际通常远低于上限）；按需触发，不 prefetch（v0.1）。v0.4.2 起因 provider 策略可能自动重试：**每个 attempt 都是独立的计费调用**（DSH 默认 normal 最多重试 5 次，即一次交接最多 6 次调用），全部受 `timeoutMs`（默认 90 s）约束；UI 仍只提示「本次调用已计费」，不逐次弹提示。
+- **DoS 面**：64 KiB 体上限、10 s 读体超时、90 s 生成超时（含重试）、同会话单飞、成功缓存上限 50 条。重试次数与退避同时受 provider 策略和整次超时约束，超时/取消后不会再发起尝试。
 
 ## 13. 兼容性与打包
 
@@ -626,7 +645,7 @@ export const Config = Schema.object({
 ```json
 {
   "name": "dsh-handover",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Compress a completed turn into a self-contained task brief and open it as a draft in a new session.",
   "type": "module",
   "exports": {
@@ -671,8 +690,9 @@ export const Config = Schema.object({
 2. `prompt`：system prompt 快照；`language` 强制分支；围栏清洗；`missingHeadings` 顺序。
 3. `route`：方法/Content-Type/体积/坏 JSON/sessionId/endSeq/`windowTurns` 校验；404/422/429/502/504 映射；成功响应 schema。
 4. `config`：`resolveConfig` 默认值、部分覆盖、非法值回退默认（兜底路径）、吃 volatile 引用；`schema`：导出 `Config`、**每个字段 `meta.volatile === true`（表单可见性的前提）**、空配置补全默认、合法覆盖、`resolveConfig` 同时接受普通值与 ref、5 个数字键越界/小数被拒、枚举非法被拒、表单投影元数据（default/min/max/step/description/枚举项）、`simplify` 只留非默认。
-5. `host-route`（真实 HTTP + 伪 ctx）：405/415/体积/坏 JSON/404/空区间/422/成功 schema/缓存/单飞/429/截断/模型报错/超时/`dispose`；**`windowTurns` 覆盖窗口且进入缓存键**；**客户端断开 abort**；**dispose 时 owner 与等待者都收 503 `cancelled`**；**缺段补「（未提及）」**；**成功响应 `missing` 列出缺哪几段**（完整为 `[]`，缺段为标题数组）。
+5. `host-route`（真实 HTTP + 伪 ctx）：405/415/体积/坏 JSON/404/空区间/422/成功 schema/缓存/单飞/429/截断/模型报错/超时/`dispose`；**`windowTurns` 覆盖窗口且进入缓存键**；**客户端断开 abort**；**dispose 时 owner 与等待者都收 503 `cancelled`**；**缺段补「（未提及）」**；**成功响应 `missing` 列出缺哪几段**（完整为 `[]`，缺段为标题数组）。**自动重试（v0.4.2）**：可重试的 `finish.error` 与抛出的 `TRANSPORT` 重试成功且只交付最后一次文本（首 attempt 的半截文本被丢弃）；`normal` 白名单外 / `maxRetries` 用尽回 502 `llm-failed` 且附 `(after N attempts)`；失败不缓存、计数按 HTTP 请求重置；`timeoutMs` 覆盖退避等待（到点 504 且不再尝试）；退避中 `dispose` → 503 `cancelled` 且无下一次调用；Host 无 `providerRetryPolicy` 或读取抛错 → 单次尝试；`always` 策略下 AUTH 也重试；AUTH / 普通未知异常 / 截断 / 空输出不重试（既有用例补 `calls.llm === 1` 断言）。
 6. `client`（定义期冒烟）：loader 注册、`inject` 服务清单、slot 顺序与文案、locale 字典覆盖取消/打开超时/弹窗/预览等 key；**有状态 hook 小运行时渲染弹窗并断言请求体里的 `windowTurns`**；**F1 预览层：成功后先进预览不建会话、模型名/统计/缺段渲染、编辑后「复制」拿到编辑文本、取消不建会话、全删空禁用写入、连点「写入新会话」只写一次且写进草稿的是编辑后原文、`requestDraftInitialization` 拿到的 `prompt` 是编辑后文本**；**F2 缺口自检：缺段标黄列出缺段名、空正文不显示自检、仍是「（未提及）」继续标黄、六段齐全显示通过**。
+7. `retry`（v0.4.2，纯函数 `lib/retry.mjs`）：normal / always 判定、`retryableCodes`、`maxRetries`、指数退避 + 抖动 + 封顶、`providerRetryAfterMs`（不超过 `maxDelayMs` 直接采用；超过时 normal 放弃、always 退回本地退避）、非法或畸形策略返回 `null`、非法 retry-after 忽略；`failureFacts` 对 `LlmFailure`、带 `code` 的异常、不匹配的 `failure` 快照与未知错误的归一化。
 
 手工 E2E（安装后，新会话里验证）：
 
@@ -693,6 +713,7 @@ export const Config = Schema.object({
 15. 预览层点「复制」→ 剪贴板里是当前编辑后的文本；改写后再复制 → 拿到最新文本。`Esc`、点遮罩、点「取消」→ 关闭预览，不建会话、不出现 blank。
 16. `missing` 非空时预览层黄色列出缺段名，任务书对应段落仍是「（未提及）」；在预览里删掉整段再写入 → 草稿就是删过的原文，不会被二次补段；写入后按钮变「已交接」，新会话输入框里内容与预览编辑结果逐字一致。
 17. F2 缺口提示：删光某段正文（或把它改成「（未提及）」）→ 自检块标黄列出这段并提示「写入新会话后不会自动补齐」；补回正文 → 该段从自检列表消失；六段都有正文 → 显示「六段齐全，可以写入新会话」。`missing` 的素材缺段块与自检是两回事：补完正文后 `missing` 仍可能显示（历史事实），自检显示齐全；两处都只是提示，不禁用写入、不改草稿文本。
+18. 自动重试（v0.4.2）：让 provider 在首次交接请求上返回可重试失败（如上游 429 `RATE_LIMIT`）→ 页面保持「生成中」，Host 日志出现 `model request failed (RATE_LIMIT); retry 1 in … ms`，随后自动成功进入预览（预览文本不含失败 attempt 的半截内容）；不可重试错误（如 AUTH）立即失败；整个重试过程超过 `timeoutMs` → 超时失败；重试退避中关闭页面/切换会话 → 不留下继续计费的调用。
 
 ## 15. 里程碑
 
@@ -703,6 +724,7 @@ export const Config = Schema.object({
 | v0.3 | 点击「交接」先弹轮数选择器（预设 / 自定义 1–100 / 跟随设置），请求可选 `windowTurns` 覆盖单次折叠窗口；配置项 `windowTurns` 降为弹窗默认值（2026-12-11） |
 | v0.4 | 按 DSH 0.3.0-rc.3 复核全部平台契约（F0，§5.1）；生成成功后先进**可编辑预览层**（任务书原文、模型名、素材统计、缺段清单、计费提示、复制 / 取消 / 写入新会话），确认后才建会话、写草稿、导航；响应新增 `missing`；`engines.dsh` 下界提到 `>=0.3.0-rc.3`（2026-12-17） |
 | v0.4.1 | F2 缺口提示：预览层标黄素材未提及段落；按当前编辑文本做写入前自检（`briefGaps`：整段缺失 / 空正文 / 仍是「（未提及）」→ 标黄列名，齐全显示通过），只提示不阻断、不改写入文本（2026-12-18） |
+| v0.4.2 | 交接生成自动重试：Host 按当前 provider 的 DSH 重试策略（normal / always）与退避规则重试瞬时失败；`timeoutMs` 覆盖全部尝试与退避；不新增配置键（2026-12-19） |
 | v2.0 | 跨 workspace 交接（workspace picker）、目标 preset 选择、任务书模板自定义 |
 
 ## 16. 风险与未决
@@ -718,6 +740,9 @@ export const Config = Schema.object({
 | 模型对六节模板的遵从度 | 任务书结构不稳 | **已实现**：`ensureHeadings` 在清洗后补齐缺失小节为「（未提及）」，不把半成品交给用户 |
 | 用户删空某段或把「（未提及）」原样写入新会话 | 新会话里出现空段落 | **已实现（F2）**：预览层写入前自检按当前文本重算，缺段/空段/占位符标黄并写明「写入后不会自动补齐」；只提示不阻止写入（写入的是编辑后原文），占位符判定只认 `trim()` 后整段恰好等于「（未提及）」 |
 | `llm.stream` 在无 agent 上下文时的凭证解析 | 生成失败 | 用当前会话的 provider/model；失败返回 `llm-failed` 并提示用户先在会话里发一条消息 |
+| 上游瞬时失败（429 / 5xx / 超时 / 断流）导致交接失败 | 用户需要退出后手动重试，且每次结果未知 | **已实现（v0.4.2）**：读取 provider 的 DSH 重试策略并在 Host 内重试（normal 白名单 + 次数上限 / always；退避与 `providerRetryAfterMs` 同会话内）；耗尽后仍回 502 `llm-failed`（保留原错误，附尝试次数），失败不缓存，用户可再点 |
+| 自动重试放大费用或延长等待 | 用户意外多付 / 页面一直转圈 | 只按 provider 策略重试，不另造开关；每个 attempt 都是独立计费调用；`timeoutMs`（默认 90 s）覆盖全部尝试与退避，取消 / dispose 立即中止（含退避等待中）；截断 / 空输出不重试 |
+| 旧 Host 没有 `providerRetryPolicy` API，或读取策略抛错 | 旧运行时无法重试；读取异常可能带崩交接 | 退回单次尝试（v0.4.1 行为）；读取异常只告警后按无策略处理，不改变原错误映射 |
 | `turnTail` 的可见性规则 | 按钮出现在不该出现的回合 | **已实现**：`turn.end` + `turn.status === 'closed'` 双重守卫；E2E 第 1 条 |
 | 同源 `fetch` 的凭证传递 | 若失效则每次点击都 401 | 已查清：鉴权走 cookie（桌面端 `dsh-desktop-session`，token 模式 `dsh-auth-*`，HttpOnly/SameSite），同源 fetch 自动携带；实现时用 DevTools 对一条 `auth:'required'` 测试路由确认一次（30 s） |
 | 热重载时 `apply` 被再次调用，`ctx.effect` 清理未触发 | 同一路径重复注册 / 旧 handler 残留 | **已实现**：进程级单例 + inject 回调重入时先注销旧路由；注册失败只告警不炸宿主 |
@@ -730,7 +755,7 @@ export const Config = Schema.object({
 | 本地 `link:` 安装时依赖缺失，或 pnpm junction 不被 Node ESM 展开 | Host 启动报找不到 `@deepseek-ai/schemastery` / `cosmokit` | README 写明本地开发需 `pnpm install`；仓库用 `pnpm-workspace.yaml` 的 `nodeLinker: hoisted`；发布前用 `npm pack` 校验依赖已声明 |
 | `schemastery` 版本与 DSH 运行时漂移 | schema 节点协议或校验语义不一致，表单投影出错 | 精确锁 `3.20.0`；升级 DSH 时同步升级并重跑 schema 测试 |
 | v0.2 校验变严，旧配置越界时插件不再激活 | 升级后插件「消失」 | 错误文案带 `$.字段` 与期望值；README 的配置表标明范围；`resolveConfig` 仍兜底运行期调用 |
-| 生成任务书本身消耗额度 | 用户意外花费 | 仅手动触发；按钮 title 明示「会调用一次模型」；README 与详情页写明 |
+| 生成任务书本身消耗额度 | 用户意外花费 | 仅手动触发；按钮 title 明示会调用模型；README 与详情页写明；v0.4.2 起自动重试的每个 attempt 也计费 |
 | 轮数弹窗的 `position: fixed` 遮罩被祖先 `transform/filter` 改变定位上下文 | 遮罩只盖住局部或位置偏移 | v0.3 实测回合尾部链路无 transform；若后续平台改动导致偏移，改用 `shell.overlay` 槽渲染弹窗 |
 | 用户输入的轮数超过实际可用回合数 | 误以为会折叠不存在的轮次 | 弹窗提示当前完整回合数；Host 仍按 `foldEvents` 截取实际窗口，`stats.omittedTurns` 如实反映省略量 |
 
@@ -754,7 +779,7 @@ Content-Type: application/json
 }
 ```
 
-`stats.chars` 是素材字符数（不是 token）；`stats.elapsedMs` 是 `llm.stream` 的耗时（发起流到 `finish`），不含素材折叠与网络传输。
+`stats.chars` 是素材字符数（不是 token）；`stats.elapsedMs` 是从进入 `generate` 到最终成功的耗时，含全部尝试与退避等待（v0.4.2 起），不含素材折叠与网络传输。
 
 失败：
 

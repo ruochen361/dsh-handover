@@ -71,6 +71,24 @@ const BRIEF = [
   'node --test 全绿。',
 ].join('\n')
 
+/** DSH 0.3.x defaults for a provider without a custom retry policy. */
+const DEFAULT_RETRY_POLICY = {
+  mode: 'normal',
+  maxRetries: 5,
+  retryableCodes: ['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'],
+  initialDelayMs: 500,
+  maxDelayMs: 10_000,
+  jitterRatio: 0.1,
+}
+
+/** Same shape, but short enough for tests to wait through several retries. */
+const FAST_RETRY = {
+  ...DEFAULT_RETRY_POLICY,
+  initialDelayMs: 5,
+  maxDelayMs: 50,
+  jitterRatio: 0,
+}
+
 async function* textStream(text, reason = { kind: 'stop' }) {
   yield { type: 'text-delta', text }
   yield { type: 'finish', reason }
@@ -105,9 +123,12 @@ const servers = new Set()
  * Register the route with a fake context and start a throwaway HTTP server.
  * @param {object} options
  */
-async function startHost({ events = sessionEvents(), readSession, stream, defaultModel, config = {}, settings } = {}) {
-  const calls = { read: 0, llm: 0, options: [] }
+async function startHost({ events = sessionEvents(), readSession, stream, defaultModel, config = {}, settings, providerRetryPolicy } = {}) {
+  const calls = { read: 0, llm: 0, options: [], policyProviders: [] }
   let route
+  const retryPolicy = providerRetryPolicy === null
+    ? undefined
+    : (providerRetryPolicy ?? (() => DEFAULT_RETRY_POLICY))
 
   const sctx = {
     webServer: {
@@ -124,6 +145,12 @@ async function startHost({ events = sessionEvents(), readSession, stream, defaul
       },
     },
     llm: {
+      ...(retryPolicy === undefined ? {} : {
+        providerRetryPolicy: (provider) => {
+          calls.policyProviders.push(provider)
+          return retryPolicy(provider)
+        },
+      }),
       stream: (options) => {
         calls.llm += 1
         calls.options.push(options)
@@ -492,6 +519,7 @@ test('maps an output cap hit to output-truncated', async () => {
     const res = await post(host.url, { sessionId: 's1' })
     assert.equal(res.status, 502)
     assert.equal(res.json.code, 'output-truncated')
+    assert.equal(host.calls.llm, 1)
   } finally {
     shutdown()
   }
@@ -506,6 +534,7 @@ test('maps a provider error finish to llm-failed', async () => {
     assert.equal(res.status, 502)
     assert.equal(res.json.code, 'llm-failed')
     assert.match(res.json.message, /AUTH/)
+    assert.equal(host.calls.llm, 1)
   } finally {
     shutdown()
   }
@@ -520,6 +549,7 @@ test('maps a thrown stream to llm-failed', async () => {
     assert.equal(res.status, 502)
     assert.equal(res.json.code, 'llm-failed')
     assert.match(res.json.message, /socket closed/)
+    assert.equal(host.calls.llm, 1)
   } finally {
     shutdown()
   }
@@ -531,6 +561,7 @@ test('maps too little output to empty-output', async () => {
     const res = await post(host.url, { sessionId: 's1' })
     assert.equal(res.status, 502)
     assert.equal(res.json.code, 'empty-output')
+    assert.equal(host.calls.llm, 1)
   } finally {
     shutdown()
   }
@@ -542,6 +573,177 @@ test('aborts a generation that exceeds timeoutMs and answers 504', async () => {
     const res = await post(host.url, { sessionId: 's1' })
     assert.equal(res.status, 504)
     assert.equal(res.json.code, 'timeout')
+    assert.equal(host.calls.llm, 1)
+  } finally {
+    shutdown()
+  }
+})
+
+test('retries a retryable error finish and returns only the successful attempt text', async () => {
+  let attempt = 0
+  const host = await startHost({
+    providerRetryPolicy: () => FAST_RETRY,
+    stream: () => {
+      attempt += 1
+      if (attempt === 1) {
+        return (async function* () {
+          yield { type: 'text-delta', text: 'STALE-FIRST-ATTEMPT' }
+          yield { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429' } } }
+        })()
+      }
+      return textStream(BRIEF)
+    },
+  })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 200)
+    assert.equal(res.json.ok, true)
+    assert.equal(res.json.prompt.includes('STALE-FIRST-ATTEMPT'), false)
+    assert.match(res.json.prompt, /把交接插件补完并验证/)
+    assert.equal(host.calls.llm, 2)
+    assert.equal(attempt, 2)
+    assert.deepEqual(host.calls.policyProviders, ['deepseek'])
+  } finally {
+    shutdown()
+  }
+})
+
+test('retries a retryable thrown stream error and then succeeds', async () => {
+  let attempt = 0
+  const host = await startHost({
+    providerRetryPolicy: () => FAST_RETRY,
+    stream: () => {
+      attempt += 1
+      if (attempt === 1) {
+        return (async function* () {
+          const error = new Error('socket reset')
+          error.code = 'TRANSPORT'
+          throw error
+        })()
+      }
+      return textStream(BRIEF)
+    },
+  })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 200)
+    assert.match(res.json.prompt, /把交接插件补完并验证/)
+    assert.equal(host.calls.llm, 2)
+  } finally {
+    shutdown()
+  }
+})
+
+test('stops at the provider maxRetries and reports attempts on the final failure', async () => {
+  const host = await startHost({
+    providerRetryPolicy: () => ({ ...FAST_RETRY, maxRetries: 2 }),
+    stream: () => textStream('', { kind: 'error', failure: { code: 'RATE_LIMIT', message: 'too many requests' } }),
+  })
+  try {
+    const first = await post(host.url, { sessionId: 's1' })
+    assert.equal(first.status, 502)
+    assert.equal(first.json.code, 'llm-failed')
+    assert.match(first.json.message, /too many requests/)
+    assert.match(first.json.message, /after 3 attempts/)
+    assert.equal(host.calls.llm, 3)
+
+    const second = await post(host.url, { sessionId: 's1' })
+    assert.equal(second.status, 502)
+    assert.match(second.json.message, /after 3 attempts/)
+    assert.equal(host.calls.llm, 6, 'failed results are not cached and the retry budget resets per request')
+  } finally {
+    shutdown()
+  }
+})
+
+test('timeoutMs covers retry backoff and answers timeout without another attempt', async () => {
+  const host = await startHost({
+    providerRetryPolicy: () => ({ ...FAST_RETRY, initialDelayMs: 5000, maxDelayMs: 10_000 }),
+    stream: () => textStream('', { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429' } }),
+    config: { timeoutMs: 1000 },
+  })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 504)
+    assert.equal(res.json.code, 'timeout')
+    assert.match(res.json.message, /1000 ms/)
+    assert.equal(host.calls.llm, 1)
+  } finally {
+    shutdown()
+  }
+})
+
+test('disposal during retry backoff cancels the run without another attempt', async () => {
+  const host = await startHost({
+    providerRetryPolicy: () => ({ ...FAST_RETRY, initialDelayMs: 5000, maxDelayMs: 10_000 }),
+    stream: () => textStream('', { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429' } }),
+  })
+  try {
+    const owner = post(host.url, { sessionId: 's1' })
+    const deadline = Date.now() + 2000
+    while (host.calls.llm === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    assert.equal(host.calls.llm, 1)
+
+    globalThis[SINGLETON].dispose()
+    const res = await owner
+    assert.equal(res.status, 503)
+    assert.equal(res.json.code, 'cancelled')
+    assert.equal(host.calls.llm, 1)
+  } finally {
+    shutdown()
+  }
+})
+
+test('keeps a single attempt when the Host does not expose providerRetryPolicy', async () => {
+  const host = await startHost({
+    providerRetryPolicy: null,
+    stream: () => textStream('', { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429' } }),
+  })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 502)
+    assert.equal(res.json.code, 'llm-failed')
+    assert.doesNotMatch(res.json.message, /after/)
+    assert.equal(host.calls.llm, 1)
+    assert.deepEqual(host.calls.policyProviders, [])
+  } finally {
+    shutdown()
+  }
+})
+
+test('falls back to a single attempt when reading the retry policy throws', async () => {
+  const host = await startHost({
+    providerRetryPolicy: () => { throw new Error('policy unavailable') },
+    stream: () => textStream('', { kind: 'error', failure: { code: 'RATE_LIMIT', message: '429' } }),
+  })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 502)
+    assert.equal(res.json.code, 'llm-failed')
+    assert.equal(host.calls.llm, 1)
+  } finally {
+    shutdown()
+  }
+})
+
+test('always retry policy retries a code outside the normal list', async () => {
+  let attempt = 0
+  const host = await startHost({
+    providerRetryPolicy: () => ({ mode: 'always', initialDelayMs: 5, maxDelayMs: 50, jitterRatio: 0 }),
+    stream: () => {
+      attempt += 1
+      return attempt === 1
+        ? textStream('', { kind: 'error', failure: { code: 'AUTH', message: 'bad key' } })
+        : textStream(BRIEF)
+    },
+  })
+  try {
+    const res = await post(host.url, { sessionId: 's1' })
+    assert.equal(res.status, 200)
+    assert.match(res.json.prompt, /把交接插件补完并验证/)
+    assert.equal(host.calls.llm, 2)
   } finally {
     shutdown()
   }

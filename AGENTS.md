@@ -1,15 +1,15 @@
 # AGENTS.md
 
-本文件给在本仓库工作的编码代理。动手前先读这里，再读 `docs/DESIGN.md`（§5 平台契约、§7 Host、§10 Client、§11 配置、§16 风险）与 `docs/CHANGELOG.md`。**DESIGN 里的平台结论都来自实机验证（现基线 0.3.0-rc.3），不要凭 DSH 常识推翻；要推翻先拿出证据。**
+本文件给在本仓库工作的编码代理。动手前先读这里，再读 `docs/DESIGN.md`（§5 平台契约、§7 Host、§10 Client、§11 配置、§16 风险）与 `docs/CHANGELOG.md`。**DESIGN 里的平台结论都来自实机验证（现基线 0.3.0-rc.3；v0.4.2 的重试契约按安装的 0.3.0-rc.4 包源补核），不要凭 DSH 常识推翻；要推翻先拿出证据。**
 
 ## 项目
 
-`dsh-handover` 是 DeepSeek Harness（DSH）插件：把一轮**已结束**的对话折叠成一份自包含的六段式任务书（目标 / 已完成 / 未完成 / 关键文件与位置 / 约束与偏好 / 验收标准），先放进可编辑的**预览层**，用户确认「写入新会话」后才写进新会话的**输入框草稿**并跳过去——不自动发送、不动原会话。点击「交接」时先弹窗选择折叠最近几轮（留空用配置默认）。当前版本 **v0.4.1**，要求 DSH `>=0.3.0-rc.3 <0.4.0`。
+`dsh-handover` 是 DeepSeek Harness（DSH）插件：把一轮**已结束**的对话折叠成一份自包含的六段式任务书（目标 / 已完成 / 未完成 / 关键文件与位置 / 约束与偏好 / 验收标准），先放进可编辑的**预览层**，用户确认「写入新会话」后才写进新会话的**输入框草稿**并跳过去——不自动发送、不动原会话。点击「交接」时先弹窗选择折叠最近几轮（留空用配置默认）。当前版本 **v0.4.2**，要求 DSH `>=0.3.0-rc.3 <0.4.0`。
 
 三个半边：
 
-- **Host** `index.js`：ESM 入口，`POST /dsh-handover/generate`（可选 `windowTurns` 覆盖单次折叠窗口；含 `?save=1` / `?describe=1` 配置代理）、单飞、成功缓存、取消/超时、错误映射；依赖 `webServer` `sessionQuery` `llm`。
-- **纯逻辑** `lib/digest.mjs`（事件 → 素材文本 + 统计）、`lib/prompt.mjs`（system prompt / 模板 / 清洗）、`lib/config.mjs`（`CONFIG_DEFAULTS` / `LIMITS` / schemastery `Config` / `resolveConfig`）：不碰 ctx、网络、文件，可单测。
+- **Host** `index.js`：ESM 入口，`POST /dsh-handover/generate`（可选 `windowTurns` 覆盖单次折叠窗口；含 `?save=1` / `?describe=1` 配置代理）、单飞、成功缓存、取消/超时、按 provider 的 DSH 策略自动重试、错误映射；依赖 `webServer` `sessionQuery` `llm`。
+- **纯逻辑** `lib/digest.mjs`（事件 → 素材文本 + 统计）、`lib/prompt.mjs`（system prompt / 模板 / 清洗）、`lib/config.mjs`（`CONFIG_DEFAULTS` / `LIMITS` / schemastery `Config` / `resolveConfig`）、`lib/retry.mjs`（`failureFacts` / `retryDelay`，与 `dsh-llm-retry` 同语义的重试判定）：不碰 ctx、网络、文件，可单测。
 - **浏览器半** `client.js`：`window.__ModuleLoader__.load(...)`，负责回合尾部「交接」按钮、轮数选择弹窗、状态机（`idle` / `choosing` / `loading` / `preview` / `writing` / `done` / `kept` / `error`）、请求、预览层（可编辑 textarea、复制、取消、缺段标黄/写入前自检/计费提示）、`connectWorkspace → retain → requestDraftInitialization → openSession → release` 的草稿写入，以及插件页的配置表单。
 
 安装形态是本地 `link:`；Host 的**唯一运行时依赖**是 `@deepseek-ai/schemastery`，精确锁 `3.20.0`（与 DSH 运行时同版本，不要跟 npm `next`）；不 import 其它 `@deepseek-ai/*`。Client 只 `require('react')`，其余用浏览器原生 API。
@@ -22,8 +22,9 @@
 | `lib/digest.mjs` | 纯函数：最近 N 个完整回合 → 素材 markdown；`tool/result` 按 `callId` 归并 |
 | `lib/prompt.mjs` | `systemPromptFor` / `OUTPUT_TEMPLATE` / `cleanOutput` / `missingHeadings` |
 | `lib/config.mjs` | 默认值与范围、`numberField()` 生成带 min/max/step/description/volatile 的字段、`Config`、`resolveConfig` |
+| `lib/retry.mjs` | 纯函数：`failureFacts`（失败归一化）与 `retryDelay`（normal / always、白名单、次数、退避/抖动、`providerRetryAfterMs`） |
 | `client.js` | 槽位注册（`conversation.chat.turnTail`、`plugins.bundle.config`）、按钮状态机、轮数选择弹窗、草稿写入、配置表单 |
-| `test/*.test.mjs` | 8 个文件、84 例；`node --test --test-isolation=none` 串联 |
+| `test/*.test.mjs` | 9 个文件、100 例；`node --test --test-isolation=none` 串联 |
 | `docs/DESIGN.md` | 设计、平台契约、算法、错误码、实测记录（实现唯一依据） |
 | `docs/CHANGELOG.md` | 版本与修订记录 |
 | `locale/{zh,en}.json` | 插件页 meta（标题/描述）；运行时文案内联在 `client.js` |
@@ -35,7 +36,7 @@
 ```powershell
 node --check index.js
 node --check client.js
-npm test        # 8 个文件、84 例，全绿才算改完
+npm test        # 9 个文件、100 例，全绿才算改完
 ```
 
 - 新增测试文件必须加进 `package.json` 的 `test` 脚本：`--test-isolation=none` 下所有文件共享进程，顺序按脚本里的排列走（config/schema/prompt/digest 在上，route/host-route/client 在下）。
@@ -59,6 +60,7 @@ npm test        # 8 个文件、84 例，全绿才算改完
 13. **请求边界**：generate 读体上限 `maxBodyBytes`（默认 64 KiB）、等待 10 s；`?save=1` 读体上限 256 KiB。超时后 `req.resume()` 排空、5 s 未排完 `destroy()`，不要一上来就 destroy（真实 HTTP 下响应还没写出去就 RST）。
 14. **locale 分工**：运行时文案在 `client.js` 内联、经 `ctx.locale.register(NS, { zh, en })` 注册；`locale/*.json` 只给插件页 meta（title/description，可选 detail）。`test/locale.test.mjs` 守着 `exports`/`files` 声明、非空标题、中英确实不同。
 15. **隐私**：日志只打事件名/错误，不打会话内容、不打素材、不打任务书；素材不落盘（Host 内存缓存可用来重试，5 分钟）。
+16. **自动重试沿用 provider 的 DSH 策略（v0.4.2）**：`generate` 开头调 `sctx.llm.providerRetryPolicy(model.provider)` 取策略（方法缺失或读取抛错 → 告警后单次尝试）；用 `lib/retry.mjs` 的 `retryDelay` 判定，不新增配置键、不在插件里另造重试开关。只重试抛出的异常与 `finish.kind` 为 `error` / `aborted` 的 attempt；每次 attempt 重置 `text` / `finish`，半截输出不混入最终任务书；`max-tokens`、`empty-output` 等结束态不重试。`timeoutMs` 覆盖全部尝试与退避等待（单一 timer + 一个 controller），取消/dispose 必须唤醒退避等待并立即结束（`waitForRetry`），不得在 abort 后再发起 attempt。重试计数在每个 HTTP 请求内从 0 起，失败不缓存；每次重试都是计费调用；日志只打 code / retry 序号 / 毫秒数。
 
 ## 编码约定
 
@@ -67,13 +69,13 @@ npm test        # 8 个文件、84 例，全绿才算改完
 - 失败要可见：不要静默吞错后继续；客户端把 Host `code` 映射成本地化文案，只有未知 code 才直接显示服务端 message。
 - 测试：成功路径 + 失败/非法请求 + 幂等（双击不重复计费、缓存命中）+ 取消/超时；测试数变了同步 README 与 CHANGELOG。
 - README 面向用户（安装、使用、配置表、隐私与成本）；实现细节进 DESIGN，不要两处各写一半。
-- 查 DSH 自身 API 时先看安装版文档/源码（`dsh-doc` 技能），不要凭记忆；DESIGN §5 的结论对应 0.3.0-rc.3（2026-12-17 重核），升级 DSH 后需重新验证。
+- 查 DSH 自身 API 时先看安装版文档/源码（`dsh-doc` 技能），不要凭记忆；DESIGN §5 的结论对应 0.3.0-rc.3（2026-12-17 重核）；v0.4.2 的 `providerRetryPolicy` / `dsh-llm-retry` 契约按 0.3.0-rc.4 包源核对，升级 DSH 后需重新验证。
 
 ## 改动流程
 
 1. 先判断改动属于哪个模块，读 DESIGN 对应小节；与 §16「不做/风险」冲突的需求先停下来问。
 2. 协议变动（请求/响应字段、错误码、草稿语义、配置键）三处同步：`index.js`、`client.js`、DESIGN §7/§10/§11。
-3. 新行为补测试；`npm test` 84 例全绿。
+3. 新行为补测试；`npm test` 100 例全绿。
 4. 功能变更升 `package.json` 版本（普通 semver），在 `docs/CHANGELOG.md` 顶部加 `## vX.Y.Z — YYYY-MM-DD（一句话）`。
 5. 提交前 `node --check index.js && node --check client.js && npm test`。
 6. 发版一条命令：`npm run release -- --current "一句话说明"`（版本已随改动升好时，说明也可直接放第二个位置参数）；想让脚本自己升 patch 就去掉 `--current`，第二参仍当说明。脚本会验证语法与 `npm test`、改版本、写 `docs/CHANGELOG.md`、commit + tag；**不会自动 push**，加 `--publish` 才 `npm publish`（`package.json` 目前不带 `private`，`--publish` 会直接发）。先看效果用 `--dry-run`，不想动 git 用 `--no-git`，环境跑不动测试时用 `--skip-tests`。
@@ -85,20 +87,21 @@ npm test        # 8 个文件、84 例，全绿才算改完
 - **按钮不出现**：先看回合是否 `turn.end` 且 `status === 'closed'`；再看 `conversation.chat.turnTail` 槽是否注册（`id` / `order` / `label`）、client bundle 是否已加载（桌面端 bundle 启用 + 刷新）。
 - **插件页没有配置区**：两关排查——(a) Host 关：`cordis_inspect` 的 Config 目录里有没有 `dsh-handover`，`settings.describe()` 返回的数组里是否有 `ns === 'dsh-handover'`（0.3.0-rc.1 起直返数组，0.2.x 是 `{ namespaces }`）、7 个字段是否都带 `meta.volatile`；(b) Client 关：`plugins.bundle.config` 槽的 `key` 是否等于包名、`ctx.get('configForms')` 是否取到表单（旧壳 `ctx.reflect.get` 兜底；不可用时组件显示「配置加载中/不可用」）。
 - **保存卡「保存中」**：是否绕开了 `?save=1`；`settings` 服务是否可用；`expectedRevision` 是否过期（冲突会回 `{ ok: false, code }` 而不是传输错误）。
-- **交接失败**：看响应 `code`——`no-model`（先在会话里发一条消息）、`busy`（同会话正在生成）、`cancelled`（关页面/插件重载）、`output-truncated`（调大 `maxOutputTokens`）、`timeout`（调大 `timeoutMs`）、`llm-failed`（provider/模型；**上游 429 限流也落在这里**，先看当前会话自身是否在重试、换个时间再试，别先怀疑契约）。
+- **交接失败**：看响应 `code`——`no-model`（先在会话里发一条消息）、`busy`（同会话正在生成）、`cancelled`（关页面/插件重载/退避等待中被取消）、`output-truncated`（调大 `maxOutputTokens`）、`timeout`（整次重试+退避超过 `timeoutMs`，调大它或稍后再试）、`llm-failed`（按 provider 策略重试后仍失败或不可重试；v0.4.2 起上游 429 `RATE_LIMIT` 若在策略白名单内会自动重试，重试耗尽才落在这里——看 Host 日志有无 `model request failed (CODE); retry N in … ms`，消息里 `(after N attempts)` 表示已试次数；若是 AUTH 等不可重试 code 则不会重试，别先怀疑契约）。
 - **跳转失败**：`connectWorkspace` / `retain` 抛错（workspace 不含该 `sessionId`、15 s `ref.ready` 超时）；`blocked` 表示草稿写入被拒。
 - **升级后插件「消失」**：v0.2 校验变严，旧配置越界会让插件不激活；启动日志里找 `ValidationError` 的 `$.字段`，改配置或删掉 `cordis.patch.yml` 里的 `config:` 越界项。
 - **`Cannot find package '@deepseek-ai/cosmokit'`**：本地 link 安装缺依赖，在插件目录 `pnpm install`；确认 `pnpm-workspace.yaml` 仍是 `nodeLinker: hoisted`（pnpm 11 不读项目 `.npmrc`）。
 
-## 当前基线（2026-12-17，平台契约按 DSH 0.3.0-rc.3 重核）
+## 当前基线（2026-12-19，平台契约按 DSH 0.3.0-rc.3 重核；v0.4.2 重试契约按 0.3.0-rc.4 包源补核）
 
-- 版本 0.4.1（2026-12-18，F2；F1 + F0 在 0.4.0）；路由 `POST /dsh-handover/generate`，可选 `windowTurns` 覆盖单次折叠窗口，成功响应 `{ ok, prompt, missing, model, stats, draft }`，`?save=1` 保存、`?describe=1` 读配置值（`describe()` 在 0.3.x 直返 `SettingsDescriptor[]`，Host 兼容旧形状）。
-- 实测运行版本 **DSH `0.3.0-rc.3`**；DESIGN §5.1 是 2026-12-17 按 rc.3 的七项重核结论（settings/configForms/槽位/草稿/retain/readSession/llm 全过；`source:'handover'` 与 `facets` 在 rc.3 类型上不合法但运行时不校验）。
+- 版本 0.4.2（2026-12-19，交接生成自动重试；0.4.1 的 F2 与 0.4.0 的 F1+F0 见 CHANGELOG）；路由 `POST /dsh-handover/generate`，可选 `windowTurns` 覆盖单次折叠窗口，成功响应 `{ ok, prompt, missing, model, stats, draft }`，`?save=1` 保存、`?describe=1` 读配置值（`describe()` 在 0.3.x 直返 `SettingsDescriptor[]`，Host 兼容旧形状）。
+- 安装运行版本 **DSH `0.3.0-rc.4`**（2026-12-19 升级）；DESIGN §5.1 仍是 2026-12-17 按 rc.3 的七项重核结论（settings/configForms/槽位/草稿/retain/readSession/llm 全过；`source:'handover'` 与 `facets` 在 rc.3 类型上不合法但运行时不校验）；v0.4.2 的 `ctx.llm.providerRetryPolicy` 与 `dsh-llm-retry` recover/退避规则按安装的 rc.4 包源核对（未在 rc.4 上做真实 429 的 E2E）。
 - 真机验收：F0 已于 2026-12-17 通过——配置区改值保存落盘（`cordis.patch.yml` `windowTurns: 12`）、已结束回合点「交接」→ 选轮数 → 新会话输入框出现六段式任务书且未自动发送、原会话日志未改动；首次失败的 `llm-failed` 已查明为上游 429 限流。F1（预览层）真机验收同日通过（Ctrl+R 载入新 client 后）：点「交接」→ 选 1 轮 → 生成成功停在可编辑预览层，在 textarea 末尾追加 ` XYZZY-3` 后点「写入新会话」→ 新会话输入框草稿为编辑后文本（含 ` XYZZY-3`，未被旧草稿顶掉）、未自动发送。验收中抓到并修掉一个真 bug：先 `release()` 再 `openSession()` 会把 scope retire 掉，新 shell 从 localStorage 旧草稿种子重建、刚写的文本丢失（见硬契约 9/10 与 DESIGN §10.2/§16）——现已改成先 `openSession` 再 `release()`。真机期间上游 429 多次（表现为「生成失败：模型调用失败」），重试/选小轮数才成功，不是契约问题。
 - F2 缺口提示（v0.4.1，2026-12-18）：预览层 `previewMissing` 块改用标黄样式（warning 底色 + 边框）；`briefGaps(text)` 按六段模板实时自检当前编辑文本（整段缺失 / 无正文 / 仅「（未提及）」→ `data-dsh-handover-gaps="true"` 标黄列名并提示写入后不会补齐；齐全 → `data-dsh-handover-gaps="none"` 显示通过；空正文不渲染）。只提示不阻断、不改写入文本；无新增配置键、无协议变更；只改 `client.js`（刷新页面生效）；84 例全绿。
+- 自动重试（v0.4.2，2026-12-19）：Host `generate` 读 `ctx.llm.providerRetryPolicy(provider)` 并按与 `dsh-llm-retry` 相同的 normal/always 规则重试抛错与 `error`/`aborted` finish（退避 500 ms 起、封顶 10 s、抖动 0.1 是 DSH 默认 normal 值；`always` 不看 code/次数；`providerRetryAfterMs` 不超过 `maxDelayMs` 时采用），每次 attempt 重置输出文本，`timeoutMs` 覆盖全部尝试与退避，失败不缓存；无该 API 或读取抛错时退回单次尝试。只改 `index.js`、新增 `lib/retry.mjs` 与测试；`client.js` 未改（无需刷新页面，重载 Host 插件或重启 DSH 后生效）；无新增配置键/请求/响应字段；100 例全绿，尚未在真实 provider 429 上做真机验收。
 - 配置 7 键默认值：`windowTurns=12`(1–100，弹窗默认值)、`maxDigestChars=30000`(1000–200000)、`maxOutputTokens=8192`(256–200000)、`timeoutMs=90000`(1000–600000)、`maxBodyBytes=65536`(1024–1048576)、`draftMode='append'`、`language='auto'`。
 - 常量：成功缓存 5 min / 50 条；读体等待 10 s（save 路由 256 KiB）；模型消息截断 300 字符；未激活告警 5 s；`sessionId` ≤ 200；客户端请求超时 120 s；`retain` 超时 15 s；输出 < 40 字符视为空；弹窗轮数范围 1–100。
-- 测试 84 例 / 8 文件（`client` 9、`config` 4、`digest` 12、`host-route` 32、`locale` 4、`prompt` 4、`route` 8、`schema` 10，含 `describe` 旧形状兼容 1 例；v0.4.1 的 `client` 用例内新增 F2 缺口自检断言，例数不变）。
-- 依赖：`@deepseek-ai/schemastery` 精确 `3.20.0`；`engines.dsh = ">=0.3.0-rc.3 <0.4.0"`。
-- 已知限制：只接已结束回合；不跨 workspace（`connectWorkspace` 只复用当前 workspace 的 blank）；新会话不继承 preset；不读磁盘文件；不自动发送；`connectWorkspace` 复用失败会留一个空 blank，需用户手动删。
+- 测试 100 例 / 9 文件（`client` 9、`config` 4、`digest` 12、`host-route` 41、`locale` 4、`prompt` 4、`retry` 8、`route` 8、`schema` 10；含 `describe` 旧形状兼容 1 例；v0.4.2 新增 `retry` 8 例与 `host-route` 8 例重试用例，并给既有失败用例补不重试断言）。
+- 依赖：`@deepseek-ai/schemastery` 精确 `3.20.0`；`engines.dsh = ">=0.3.0-rc.3 <0.4.0"`；v0.4.2 未新增依赖。
+- 已知限制：只接已结束回合；不跨 workspace（`connectWorkspace` 只复用当前 workspace 的 blank）；新会话不继承 preset；不读磁盘文件；不自动发送；`connectWorkspace` 复用失败会留一个空 blank，需用户手动删；自动重试依赖 Host 的 `ctx.llm.providerRetryPolicy`，旧运行时退回单次尝试。
 - 仓库目录 `D:\workspace\dsh-plugins\dsh-handover`，包名同名，profile 里是 `link:` 指向这个目录。

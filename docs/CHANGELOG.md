@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## v0.5.0 — 2026-12-22（F3：交接弹窗可选目标 preset）
+
+### 目标 preset 选择（F3）
+
+- Host 新增只读路由 `GET /dsh-handover/presets`（`kind: 'exact'`、`auth: 'required'`）：在 `ctx.inject` 的依赖中追加 `agentPresets`，调用 `agentPresets.list()`，只向 Client 返回 `id` / `name` / `description` / `order` / `broken`。非 GET 回 405 `method-not-allowed`；服务缺失、`list()` 抛错或返回非数组回 503 `presets-unavailable`。重入与卸载时两条路由一并注销。
+- 轮数选择弹窗新增「目标 preset」下拉：打开弹窗时加载列表，按 `order` 升序（缺省排后），默认「不指定（沿用当前行为）」。选项显示 `name`（缺失时回退 `id`），有 `description` 时作为提示；`broken` 项置灰并带上诊断 `title`。加载中 / 空列表 / 加载失败都不阻断确认，失败时显示警告与可重试按钮，选中项随关闭或重新加载作废。
+- 选中的 preset 只保存在预览状态 `preview.agentPreset`，**不进入 generate 请求体或缓存键**。只有用户在预览里确认「写入新会话」时才调用 `connectWorkspace(wsId, { agentPreset })`；不选时仍调用单参数 `connectWorkspace(wsId)`，退回原行为。DSH 的 `connectWorkspace` 会选用未列 preset 或相同 preset 的 blank，并按请求的 `agentPreset` 复用/新建会话。取消预览不保留本次选择。
+- 无新增配置键（仍为 7 个）、无 generate 协议变更、无新增依赖。`@deepseek-ai/*` 运行时依赖不变；仍只 import `@deepseek-ai/schemastery`。
+
+### 测试与文档
+
+- 测试 106 例 / 9 文件全绿，`node --check index.js` 与 `node --check client.js` 通过：`host-route` 45 例（新增 GET 成功/过滤、405、服务缺失或列表失败 503、依赖重入注销）；`client` 11 例（新增弹窗加载并选中「研究」后写入时传 `agentPreset`、关闭重开后迟到响应被丢弃、失败/重试/默认降级路径）。
+- DESIGN §3–§7 / §10 / §14–§17、README（特性、使用、依赖说明）、ROADMAP F3 进度、AGENTS 当前基线与 CHANGELOG 同步。
+- **真机待验收**：在已加载新 Host 与 Client 的环境中确认下拉显示该 workspace 的 preset、`broken` 项置灰，以及选「研究」后新会话实际使用研究 preset、不选时行为不变；自动测试只覆盖 Host 列表契约与 Client 状态/调用参数。
+
 ## v0.4.2 — 2026-12-19（交接生成按 provider 的 DSH 重试策略自动重试）
 
 ### 自动重试

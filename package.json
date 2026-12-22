@@ -1,6 +1,6 @@
 {
   "name": "dsh-handover",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Compress a completed turn into a self-contained task brief and open it as a draft in a new session.",
   "keywords": [
     "dsh",

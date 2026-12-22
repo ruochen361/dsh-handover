@@ -34,6 +34,156 @@ globalThis.window = {
 const module = await import('../client.js')
 void module
 
+/** Stateful hook runtime for exercising the handover button and both dialogs. */
+function createPickerHarness() {
+  let states = []
+  let refs = []
+  let stateIndex = 0
+  let refIndex = 0
+  let rerender = () => {}
+  const hooks = {
+    Fragment: Symbol('react.fragment'),
+    createElement: (...args) => ({ type: 'element', args }),
+    useState(initial) {
+      const index = stateIndex
+      stateIndex += 1
+      if (!(index in states)) states[index] = typeof initial === 'function' ? initial() : initial
+      return [states[index], (next) => {
+        states[index] = typeof next === 'function' ? next(states[index]) : next
+        rerender()
+      }]
+    },
+    useRef(initial) {
+      const index = refIndex
+      refIndex += 1
+      if (!(index in refs)) refs[index] = { current: initial }
+      return refs[index]
+    },
+    useEffect() {},
+  }
+
+  const registrations = []
+  const dictionaries = []
+  const calls = { order: [], connectArgs: [], drafts: [], fetch: [] }
+  const ctx = {
+    slots: {
+      inject: (host, callback) => callback(host),
+      register(definition, component) {
+        registrations.push({ ...definition, component })
+        return () => {}
+      },
+    },
+    locale: {
+      register(namespace, dictionary) {
+        dictionaries.push(dictionary)
+      },
+      bind() {
+        const dictionary = dictionaries.at(-1)?.zh ?? {}
+        return (key) => dictionary[key] ?? key
+      },
+    },
+    effect(setup) {
+      return setup()
+    },
+    uiWorkspace: {
+      connectWorkspace: async (...args) => {
+        calls.order.push('connect')
+        calls.connectArgs.push(args)
+        return 'new-session'
+      },
+      openSession: () => {
+        calls.order.push('open')
+      },
+    },
+    sessions: {
+      retain: (sessionId) => {
+        calls.order.push('retain')
+        return {
+          ready: Promise.resolve(),
+          binding: { sessionId },
+          release: () => calls.order.push('release'),
+        }
+      },
+    },
+    conversation: {
+      input: {
+        requestDraftInitialization: (binding, options) => {
+          calls.order.push('draft')
+          calls.drafts.push(options)
+          return 'applied'
+        },
+      },
+    },
+  }
+  ctx.ctx = ctx
+  const plugin = entry.factory((name) => {
+    if (name === 'react') return hooks
+    throw new Error(`unexpected require: ${name}`)
+  })
+  plugin.apply(ctx)
+  const Comp = registrations.find(candidate => candidate.name === 'conversation.chat.turnTail').component
+  const rootProps = {
+    sessionId: 's1',
+    seq: 42,
+    turn: { turn: 7, end: { seq: 42 }, status: 'closed' },
+    useWorkspaces: () => [{ workspaceId: 'w1', sessionIds: [rootProps.sessionId] }],
+  }
+  const originalFetch = globalThis.fetch
+
+  function render() {
+    stateIndex = 0
+    refIndex = 0
+    const nodes = []
+    const interpret = (node) => {
+      if (node === null || node === undefined || typeof node !== 'object') return
+      if (Array.isArray(node)) {
+        for (const item of node) interpret(item)
+        return
+      }
+      if (node.type !== 'element') return
+      const [tag, props, ...children] = node.args
+      if (typeof tag === 'function') {
+        interpret(tag(props ?? {}))
+        return
+      }
+      nodes.push({ tag, props: props ?? {}, children })
+      for (const child of children) interpret(child)
+    }
+    interpret(hooks.createElement(Comp, rootProps))
+    return nodes
+  }
+  rerender = render
+
+  return {
+    rootProps,
+    calls,
+    dictionaries,
+    reset(next = {}) {
+      Object.assign(rootProps, next)
+      states = []
+      refs = []
+      stateIndex = 0
+      refIndex = 0
+      return render()
+    },
+    render,
+    setFetch(handler) {
+      globalThis.fetch = async (url, options = {}) => {
+        const method = options.method ?? 'GET'
+        calls.fetch.push({
+          url,
+          method,
+          body: typeof options.body === 'string' ? JSON.parse(options.body) : undefined,
+        })
+        return handler(url, options)
+      }
+    },
+    restoreFetch() {
+      globalThis.fetch = originalFetch
+    },
+  }
+}
+
 test('registers the module with the client loader', () => {
   assert.equal(entry?.id, 'dsh-handover')
   assert.equal(typeof entry?.factory, 'function')
@@ -158,6 +308,14 @@ test('locale dictionaries cover cancellation, open-timeout, and picker copy', ()
     'pickDefault',
     'pickCancel',
     'pickConfirm',
+    'pickPresetLabel',
+    'pickPresetDefault',
+    'pickPresetHint',
+    'pickPresetsLoading',
+    'pickPresetsEmpty',
+    'pickPresetsFailed',
+    'pickPresetsRetry',
+    'pickPresetBroken',
   ]) {
     assert.equal(typeof dictionaries.zh[key], 'string', `zh.${key}`)
     assert.equal(typeof dictionaries.en[key], 'string', `en.${key}`)
@@ -165,6 +323,8 @@ test('locale dictionaries cover cancellation, open-timeout, and picker copy', ()
   assert.match(dictionaries.zh.pickAllCapped, /\{max\}/)
   assert.match(dictionaries.en.pickAllCapped, /\{max\}/)
   assert.match(dictionaries.zh.pickHintCapped, /\{available\}/)
+  assert.match(dictionaries.zh.pickPresetBroken, /\{name\}/)
+  assert.match(dictionaries.en.pickPresetBroken, /\{name\}/)
 })
 
 test('en dictionary is fully translated and covers every zh key', () => {
@@ -464,6 +624,20 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
   }
   rerender = render
 
+  const originalFetch = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, options = {}) => {
+    if (url === '/dsh-handover/presets' && (options.method ?? 'GET') === 'GET') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, presets: [] }) }
+    }
+    calls.push({ url, body: JSON.parse(options.body) })
+    return {
+      ok: false,
+      status: 502,
+      json: async () => ({ ok: false, code: 'llm-failed', message: 'stub' }),
+    }
+  }
+  try {
   let nodes = render()
   const trigger = nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover'] !== undefined)
   assert.ok(trigger, 'the turn-tail button should render')
@@ -478,17 +652,6 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
   input.props.onChange({ target: { value: '3' } })
   nodes = render()
 
-  const originalFetch = globalThis.fetch
-  const calls = []
-  globalThis.fetch = async (url, options) => {
-    calls.push({ url, body: JSON.parse(options.body) })
-    return {
-      ok: false,
-      status: 502,
-      json: async () => ({ ok: false, code: 'llm-failed', message: 'stub' }),
-    }
-  }
-  try {
     const confirm = nodes.find(node => node.tag === 'button' && node.children.includes('pickConfirm'))
     assert.ok(confirm, 'the picker should expose a confirm button')
     confirm.props.onClick()
@@ -499,6 +662,7 @@ test('clicking handover opens the turn picker and sends the chosen windowTurns',
     assert.equal(calls[0].body.sessionId, 's1')
     assert.equal(calls[0].body.endSeq, 42)
     assert.equal(calls[0].body.windowTurns, 3)
+    assert.equal(Object.hasOwn(calls[0].body, 'agentPreset'), false)
 
     // 非法轮数只做行内提示，不关闭弹窗、不发请求。
     nodes = render()
@@ -835,5 +999,194 @@ test('save separates an aborted request from a network failure', async () => {
   } finally {
     globalThis.fetch = originalFetch
     globalThis.FormData = originalFormData
+  }
+})
+
+test('loads presets, disables broken choices, and carries the selected preset through preview to connectWorkspace', async () => {
+  const harness = createPickerHarness()
+  const zh = harness.dictionaries.at(-1).zh
+  let releaseFirstPresets
+  let releaseSecondPresets
+  const firstGate = new Promise((resolve) => {
+    releaseFirstPresets = resolve
+  })
+  const secondGate = new Promise((resolve) => {
+    releaseSecondPresets = resolve
+  })
+  let presetRequests = 0
+  harness.setFetch(async (url, options = {}) => {
+    if (url === '/dsh-handover/presets') {
+      assert.equal(options.method ?? 'GET', 'GET')
+      presetRequests += 1
+      return presetRequests === 1 ? firstGate : secondGate
+    }
+    assert.equal(url, '/dsh-handover/generate')
+    assert.equal(options.method, 'POST')
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        prompt: '## 目标\n\n任务',
+        model: { provider: 'demo', model: 'demo-model' },
+        stats: { turns: 1, elapsedMs: 10 },
+        missing: [],
+        draft: { mode: 'append' },
+      }),
+    }
+  })
+  try {
+    let nodes = harness.reset()
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover'] !== undefined).props.onClick()
+    nodes = harness.render()
+    let select = nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-preset'] === 'true')
+    assert.ok(select, 'the picker should expose a preset select')
+    assert.equal(select.props.value, '')
+    assert.equal(select.props.disabled, true, 'the select stays disabled while the roster is loading')
+    assert.ok(nodes.some(node => node.tag === 'option' && node.children.includes(zh.pickPresetsLoading)))
+
+    // Closing and reopening invalidates the first pending roster response.
+    nodes.find(node => node.tag === 'button' && node.children.includes(zh.pickCancel)).props.onClick()
+    nodes = harness.render()
+    assert.equal(nodes.some(node => node.props.role === 'dialog'), false)
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover'] !== undefined).props.onClick()
+    nodes = harness.render()
+    select = nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-preset'] === 'true')
+    assert.equal(select.props.disabled, true)
+    assert.equal(presetRequests, 2)
+
+    releaseSecondPresets({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        presets: [
+          { id: 'coding', name: '编程', description: '写代码', order: 20 },
+          { id: 'bare', order: 30 },
+          { id: 'research', name: '研究', description: '调研并给出结论', order: 10 },
+          { id: 'broken', name: '损坏', order: 15, broken: 'preset tool failed to activate' },
+        ],
+      }),
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    releaseFirstPresets({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, presets: [{ id: 'stale', name: '过期列表', order: 1 }] }),
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+    select = nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-preset'] === 'true')
+    assert.equal(select.props.disabled, false)
+    const options = nodes.filter(node => node.tag === 'option')
+    assert.deepEqual(
+      options.map(option => option.props.value),
+      ['', 'research', 'broken', 'coding', 'bare'],
+      'presets should be ordered by order and the stale response must be ignored',
+    )
+    assert.equal(options[0].children.join(''), zh.pickPresetDefault)
+    assert.equal(options[1].children.join(''), '研究')
+    assert.notEqual(options[1].props.disabled, true)
+    assert.equal(options[2].props.disabled, true, 'a broken preset must not be selectable')
+    assert.equal(options[2].children.join(''), '损坏（不可用）')
+    assert.equal(options[4].children.join(''), 'bare', 'a missing name falls back to the id')
+
+    select.props.onChange({ target: { value: 'research' } })
+    nodes = harness.render()
+    select = nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-preset'] === 'true')
+    assert.equal(select.props.value, 'research')
+    nodes.find(node => node.tag === 'button' && node.children.includes(zh.pickConfirm)).props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+
+    const generate = harness.calls.fetch.find(call => call.method === 'POST')
+    assert.deepEqual(generate.body, { sessionId: 's1', endSeq: 42 })
+    assert.equal(Object.hasOwn(generate.body, 'agentPreset'), false)
+    assert.ok(nodes.find(node => node.props.role === 'dialog' && node.props['data-dsh-handover-preview'] === 'true'))
+    const write = nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write')
+    assert.ok(write)
+    write.props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    assert.deepEqual(harness.calls.connectArgs, [['w1', { agentPreset: 'research' }]])
+    assert.equal(harness.calls.drafts.length, 1)
+    assert.deepEqual(harness.calls.order, ['connect', 'retain', 'draft', 'open', 'release'])
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('preset loading failure is retryable and confirming the default leaves connectWorkspace unchanged', async () => {
+  const harness = createPickerHarness()
+  const zh = harness.dictionaries.at(-1).zh
+  let rosterAttempts = 0
+  harness.setFetch(async (url) => {
+    if (url === '/dsh-handover/presets') {
+      rosterAttempts += 1
+      if (rosterAttempts === 1) throw new TypeError('offline')
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, presets: [{ id: 'research', name: '研究' }] }),
+      }
+    }
+    assert.equal(url, '/dsh-handover/generate')
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        prompt: '## 目标\n\n任务',
+        model: { provider: 'demo', model: 'demo-model' },
+        stats: { turns: 1, elapsedMs: 10 },
+        missing: [],
+        draft: { mode: 'append' },
+      }),
+    }
+  })
+  try {
+    let nodes = harness.reset()
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover'] !== undefined).props.onClick()
+    nodes = harness.render()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+    let select = nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-preset'] === 'true')
+    assert.ok(select)
+    assert.equal(select.props.disabled, true, 'a failed roster leaves the default-only select disabled')
+    assert.deepEqual(nodes.filter(node => node.tag === 'option').map(option => option.props.value), [''])
+    assert.ok(nodes.some(node => node.children.includes(zh.pickPresetsFailed)))
+    const retry = nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-preset-retry'] === 'true')
+    assert.ok(retry, 'a failed roster should expose a retry button')
+
+    retry.props.onClick()
+    nodes = harness.render()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+    select = nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-preset'] === 'true')
+    assert.equal(select.props.disabled, false)
+    assert.equal(select.props.value, '')
+    assert.deepEqual(
+      nodes.filter(node => node.tag === 'option').map(option => option.props.value),
+      ['', 'research'],
+    )
+    assert.equal(rosterAttempts, 2)
+
+    nodes.find(node => node.tag === 'button' && node.children.includes(zh.pickConfirm)).props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+    const generate = harness.calls.fetch.find(call => call.method === 'POST')
+    assert.equal(Object.hasOwn(generate.body, 'agentPreset'), false)
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write').props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    assert.deepEqual(harness.calls.connectArgs, [['w1']], 'the default flow must not add a second argument')
+    assert.equal(harness.calls.drafts.length, 1)
+    assert.deepEqual(harness.calls.order, ['connect', 'retain', 'draft', 'open', 'release'])
+  } finally {
+    harness.restoreFetch()
   }
 })

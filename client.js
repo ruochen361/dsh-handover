@@ -14,6 +14,7 @@ window.__ModuleLoader__.load({
 
     const NS = 'dsh-handover'
     const ENDPOINT = '/dsh-handover/generate'
+    const PRESETS_ENDPOINT = '/dsh-handover/presets'
     // Writes go through the plugin's own route: the settings RPC reply is lost on
     // the way back to this component on the desktop build, which leaves the form
     // spinning forever. The route runs the same `settings.mutate` host-side.
@@ -44,6 +45,14 @@ window.__ModuleLoader__.load({
       pickDefault: '跟随设置',
       pickCancel: '取消',
       pickConfirm: '开始交接',
+      pickPresetLabel: '目标 preset',
+      pickPresetDefault: '默认（不指定）',
+      pickPresetHint: '不选时沿用现有行为；选中的 preset 只用于这次新建的会话。',
+      pickPresetsLoading: '正在加载 preset…',
+      pickPresetsEmpty: '没有可选 preset，将沿用当前行为。',
+      pickPresetsFailed: 'preset 列表加载失败，仍可按默认行为继续。',
+      pickPresetsRetry: '重试',
+      pickPresetBroken: '{name}（不可用）',
       previewTitle: '预览任务书',
       previewIntro: '模型生成的任务书如下，可以直接修改。确认后写进新会话的输入框草稿，不会自动发送。',
       previewModel: '模型：{name}',
@@ -128,6 +137,14 @@ window.__ModuleLoader__.load({
       pickDefault: 'Use setting',
       pickCancel: 'Cancel',
       pickConfirm: 'Start handover',
+      pickPresetLabel: 'Target preset',
+      pickPresetDefault: 'Default (unspecified)',
+      pickPresetHint: 'Leave unspecified for the existing behavior; the chosen preset only applies to the session created now.',
+      pickPresetsLoading: 'Loading presets…',
+      pickPresetsEmpty: 'No presets are available; the current behavior will be used.',
+      pickPresetsFailed: 'Could not load presets; you can still continue with the default behavior.',
+      pickPresetsRetry: 'Retry',
+      pickPresetBroken: '{name} (unavailable)',
       previewTitle: 'Preview the brief',
       previewIntro: 'This is the model\'s brief — edit it freely. Confirming writes it into a new session\'s input draft; nothing is sent automatically.',
       previewModel: 'Model: {name}',
@@ -273,6 +290,25 @@ window.__ModuleLoader__.load({
       const turns = Number(value)
       if (!Number.isInteger(turns) || turns < MIN_TURNS || turns > MAX_TURNS) return { ok: false }
       return { ok: true, turns }
+    }
+
+    /** Validate the Host roster and keep only fields the picker can render. */
+    function sanitizePresetRoster(payload) {
+      if (payload?.ok !== true || !Array.isArray(payload.presets)) return null
+      const roster = []
+      const seen = new Set()
+      for (const value of payload.presets) {
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) continue
+        if (typeof value.id !== 'string' || value.id.trim() === '' || seen.has(value.id)) continue
+        seen.add(value.id)
+        const preset = { id: value.id }
+        if (typeof value.name === 'string' && value.name.trim() !== '') preset.name = value.name
+        if (typeof value.description === 'string' && value.description.trim() !== '') preset.description = value.description
+        if (typeof value.order === 'number' && Number.isFinite(value.order)) preset.order = value.order
+        if (typeof value.broken === 'string' && value.broken !== '') preset.broken = value.broken
+        roster.push(preset)
+      }
+      return roster
     }
 
     /**
@@ -636,9 +672,13 @@ window.__ModuleLoader__.load({
       const [choosing, setChoosing] = useState(false)
       const [turnsInput, setTurnsInput] = useState('')
       const [turnsInvalid, setTurnsInvalid] = useState(false)
+      const [agentPresetId, setAgentPresetId] = useState('')
+      const [presetPhase, setPresetPhase] = useState('idle')
+      const [presetRoster, setPresetRoster] = useState([])
       const alive = useRef(true)
       const running = useRef(false)
       const flight = useRef(null)
+      const presetRequest = useRef(0)
       const [preview, setPreview] = useState(null)
       const [copied, setCopied] = useState(null)
 
@@ -655,6 +695,12 @@ window.__ModuleLoader__.load({
           .replace('{available}', String(availableTurns))
           .replace('{max}', String(MAX_TURNS))
         : text('pickHint').replace('{available}', String(availableTurns))
+      const orderedPresets = presetRoster.slice().sort((left, right) => {
+        const leftOrder = typeof left.order === 'number' ? left.order : Number.MAX_SAFE_INTEGER
+        const rightOrder = typeof right.order === 'number' ? right.order : Number.MAX_SAFE_INTEGER
+        return leftOrder - rightOrder
+      })
+      const selectedPreset = orderedPresets.find((preset) => preset.id === agentPresetId) ?? null
 
       useEffect(() => () => {
         alive.current = false
@@ -679,17 +725,48 @@ window.__ModuleLoader__.load({
         if (running.current) return
         setTurnsInvalid(false)
         setTurnsInput(lastChosenTurns === null ? '' : String(lastChosenTurns))
+        setAgentPresetId('')
         setChoosing(true)
+        loadPresets()
       }
 
       function closeChooser() {
+        presetRequest.current += 1
         setChoosing(false)
         setTurnsInvalid(false)
+        setAgentPresetId('')
       }
 
       function choosePreset(value) {
         setTurnsInput(String(value))
         setTurnsInvalid(false)
+      }
+
+      async function loadPresets() {
+        presetRequest.current += 1
+        const requestId = presetRequest.current
+        setPresetPhase('loading')
+        setPresetRoster([])
+        try {
+          const response = await fetch(PRESETS_ENDPOINT, { method: 'GET', credentials: 'same-origin' })
+          let payload = null
+          try {
+            payload = await response.json()
+          } catch {
+            // 非 JSON 响应按加载失败处理，用户仍可使用默认行为。
+          }
+          if (!alive.current || presetRequest.current !== requestId) return
+          const roster = response.ok ? sanitizePresetRoster(payload) : null
+          if (roster === null) {
+            setPresetPhase('error')
+            return
+          }
+          setPresetRoster(roster)
+          setPresetPhase('ready')
+        } catch {
+          if (!alive.current || presetRequest.current !== requestId) return
+          setPresetPhase('error')
+        }
       }
 
       function confirmChoice() {
@@ -698,13 +775,15 @@ window.__ModuleLoader__.load({
           setTurnsInvalid(true)
           return
         }
+        const selectedPresetId = agentPresetId
         lastChosenTurns = parsed.turns ?? null
+        presetRequest.current += 1
         setChoosing(false)
         setTurnsInvalid(false)
-        run(parsed.turns)
+        run(parsed.turns, selectedPresetId)
       }
 
-      async function run(turns) {
+      async function run(turns, agentPreset = '') {
         if (running.current) return
         running.current = true
         setPhase('loading')
@@ -749,6 +828,7 @@ window.__ModuleLoader__.load({
             model: payload.model ?? null,
             stats: payload.stats ?? null,
             missing: Array.isArray(payload.missing) ? payload.missing : [],
+            agentPreset: typeof agentPreset === 'string' && agentPreset !== '' ? agentPreset : null,
           })
           setCopied(null)
           setPhase('preview')
@@ -821,7 +901,9 @@ window.__ModuleLoader__.load({
           if (!workspace) failure('errorNoWorkspace')
 
           // connectWorkspace 只建 Host 会话、不 retain；binding 必须自己借。
-          const newId = await uiWorkspace.connectWorkspace(workspace.workspaceId)
+          const newId = typeof preview.agentPreset === 'string' && preview.agentPreset !== ''
+            ? await uiWorkspace.connectWorkspace(workspace.workspaceId, { agentPreset: preview.agentPreset })
+            : await uiWorkspace.connectWorkspace(workspace.workspaceId)
           const ref = sessions.retain(newId, {
             source: 'handover',
             facets: { conversation: true },
@@ -943,6 +1025,31 @@ window.__ModuleLoader__.load({
         label,
       )
 
+      const presetSelectDisabled = presetPhase !== 'ready' || orderedPresets.length === 0
+      const presetOptions = presetPhase === 'loading'
+        ? [React.createElement('option', { key: 'preset-loading', value: '' }, text('pickPresetsLoading'))]
+        : [
+            React.createElement('option', { key: 'preset-default', value: '' }, text('pickPresetDefault')),
+            ...orderedPresets.map((preset) => {
+              const presetLabel = preset.name ?? preset.id
+              const broken = typeof preset.broken === 'string' && preset.broken !== ''
+              return React.createElement(
+                'option',
+                {
+                  key: `preset-option-${preset.id}`,
+                  value: preset.id,
+                  disabled: broken,
+                  title: broken ? preset.broken : preset.description,
+                },
+                broken ? text('pickPresetBroken').replace('{name}', presetLabel) : presetLabel,
+              )
+            }),
+          ]
+      let presetHint = text('pickPresetHint')
+      if (presetPhase === 'loading') presetHint = text('pickPresetsLoading')
+      else if (presetPhase === 'ready' && orderedPresets.length === 0) presetHint = text('pickPresetsEmpty')
+      else if (presetPhase === 'ready' && selectedPreset?.description) presetHint = selectedPreset.description
+
       const chooserDialog = choosing ? React.createElement(
         'div',
         {
@@ -1055,6 +1162,51 @@ window.__ModuleLoader__.load({
             turnsInvalid
               ? text('pickInvalid')
               : hintText,
+          ),
+          React.createElement(
+            'div',
+            { style: { marginTop: 12 } },
+            React.createElement(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+              React.createElement('span', { style: { fontSize: 13, whiteSpace: 'nowrap' } }, text('pickPresetLabel')),
+              React.createElement(
+                'select',
+                {
+                  'data-dsh-handover-preset': 'true',
+                  value: agentPresetId,
+                  disabled: presetSelectDisabled,
+                  onChange: (event) => setAgentPresetId(event.target.value),
+                  style: { ...cfgInputStyle, maxWidth: 'none', flex: 1, minWidth: 0 },
+                },
+                ...presetOptions,
+              ),
+            ),
+            React.createElement(
+              'div',
+              {
+                style: {
+                  ...cfgHintStyle,
+                  marginTop: 4,
+                  color: presetPhase === 'error'
+                    ? 'var(--dsw-alias-label-warning, #b45309)'
+                    : cfgHintStyle.color,
+                },
+              },
+              presetPhase === 'error' ? text('pickPresetsFailed') : presetHint,
+            ),
+            presetPhase === 'error'
+              ? React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    'data-dsh-handover-preset-retry': 'true',
+                    onClick: loadPresets,
+                    style: { ...pickCancelStyle, marginTop: 6 },
+                  },
+                  text('pickPresetsRetry'),
+                )
+              : null,
           ),
           React.createElement(
             'div',

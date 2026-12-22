@@ -10,7 +10,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { apply, ROUTE_PATH } from '../index.js'
+import { apply, PRESETS_PATH, ROUTE_PATH } from '../index.js'
 
 const SINGLETON = Symbol.for('dsh-handover.host')
 
@@ -123,9 +123,30 @@ const servers = new Set()
  * Register the route with a fake context and start a throwaway HTTP server.
  * @param {object} options
  */
-async function startHost({ events = sessionEvents(), readSession, stream, defaultModel, config = {}, settings, providerRetryPolicy } = {}) {
-  const calls = { read: 0, llm: 0, options: [], policyProviders: [] }
-  let route
+async function startHost({
+  events = sessionEvents(),
+  readSession,
+  stream,
+  defaultModel,
+  config = {},
+  settings,
+  providerRetryPolicy,
+  presets = [],
+  listPresets,
+  omitAgentPresets = false,
+} = {}) {
+  const calls = {
+    read: 0,
+    llm: 0,
+    options: [],
+    policyProviders: [],
+    presets: 0,
+    registered: [],
+    unregistered: [],
+  }
+  const routes = new Map()
+  let injectedNames
+  let injectCallback
   const retryPolicy = providerRetryPolicy === null
     ? undefined
     : (providerRetryPolicy ?? (() => DEFAULT_RETRY_POLICY))
@@ -133,10 +154,25 @@ async function startHost({ events = sessionEvents(), readSession, stream, defaul
   const sctx = {
     webServer: {
       register(candidate) {
-        route = candidate
-        return () => { route = undefined }
+        calls.registered.push(candidate.path)
+        routes.set(candidate.path, candidate)
+        let active = true
+        return () => {
+          if (!active) return
+          active = false
+          calls.unregistered.push(candidate.path)
+          if (routes.get(candidate.path) === candidate) routes.delete(candidate.path)
+        }
       },
     },
+    agentPresets: omitAgentPresets
+      ? undefined
+      : {
+          list: async () => {
+            calls.presets += 1
+            return listPresets === undefined ? presets : listPresets()
+          },
+        },
     sessionQuery: {
       readSession: async (sessionId) => {
         calls.read += 1
@@ -164,12 +200,19 @@ async function startHost({ events = sessionEvents(), readSession, stream, defaul
     },
   }
 
-  const ctx = { inject: (names, callback) => callback(sctx) }
+  const ctx = {
+    inject: (names, callback) => {
+      injectedNames = names
+      injectCallback = callback
+      callback(sctx)
+    },
+  }
   apply(ctx, config)
 
   const server = http.createServer((req, res) => {
     const pathname = String(req.url ?? '').split('?')[0]
-    if (route === undefined || pathname !== ROUTE_PATH) {
+    const route = routes.get(pathname)
+    if (route === undefined) {
       res.writeHead(404, { 'content-type': 'text/plain' })
       res.end('not found')
       return
@@ -179,8 +222,17 @@ async function startHost({ events = sessionEvents(), readSession, stream, defaul
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   servers.add(server)
 
-  const origin = `http://127.0.0.1:${server.address().port}${ROUTE_PATH}`
-  return { calls, url: origin, origin, config }
+  const base = `http://127.0.0.1:${server.address().port}`
+  const origin = `${base}${ROUTE_PATH}`
+  return {
+    calls,
+    url: origin,
+    origin,
+    presetsUrl: `${base}${PRESETS_PATH}`,
+    config,
+    injectedNames,
+    reinject: () => injectCallback(sctx),
+  }
 }
 
 function shutdown() {
@@ -195,7 +247,7 @@ function shutdown() {
 
 /** POST JSON (or raw text) and collect the parsed response. */
 function post(url, body, { method = 'POST', contentType = 'application/json' } = {}) {
-  const payload = typeof body === 'string' ? body : JSON.stringify(body)
+  const payload = body === undefined ? '' : typeof body === 'string' ? body : JSON.stringify(body)
   return new Promise((resolve, reject) => {
     const req = http.request(url, {
       method,
@@ -230,6 +282,121 @@ test('rejects non-POST methods', async () => {
     const res = await post(host.url, { sessionId: 's1' }, { method: 'GET' })
     assert.equal(res.status, 405)
     assert.equal(res.json.code, 'method-not-allowed')
+  } finally {
+    shutdown()
+  }
+})
+
+test('GET presets injects agentPresets and exposes only display metadata', async () => {
+  const host = await startHost({
+    presets: [
+      {
+        id: 'research',
+        name: '研究',
+        description: '调研并给出结论',
+        order: 20,
+        broken: 'preset tool failed to activate',
+        secret: 'must not leave the host',
+      },
+      { id: 'coding', name: '编程', order: 10 },
+      { id: 'bare' },
+      { id: '', name: 'invalid empty id' },
+      null,
+    ],
+  })
+  try {
+    assert.deepEqual(host.injectedNames, ['webServer', 'sessionQuery', 'llm', 'agentPresets'])
+    const res = await post(host.presetsUrl, undefined, { method: 'GET' })
+    assert.equal(res.status, 200)
+    assert.equal(res.headers['cache-control'], 'no-store')
+    assert.deepEqual(res.json, {
+      ok: true,
+      presets: [
+        {
+          id: 'research',
+          name: '研究',
+          description: '调研并给出结论',
+          order: 20,
+          broken: 'preset tool failed to activate',
+        },
+        { id: 'coding', name: '编程', order: 10 },
+        { id: 'bare' },
+      ],
+    })
+    assert.equal(host.calls.presets, 1)
+  } finally {
+    shutdown()
+  }
+})
+
+test('GET presets rejects other methods without reading the roster', async () => {
+  const host = await startHost({ presets: [{ id: 'research', name: '研究' }] })
+  try {
+    const res = await post(host.presetsUrl, {})
+    assert.equal(res.status, 405)
+    assert.equal(res.json.code, 'method-not-allowed')
+    assert.equal(host.calls.presets, 0)
+  } finally {
+    shutdown()
+  }
+})
+
+test('GET presets returns presets-unavailable when the service is absent or fails', async () => {
+  const missing = await startHost({ omitAgentPresets: true })
+  try {
+    const res = await post(missing.presetsUrl, undefined, { method: 'GET' })
+    assert.equal(res.status, 503)
+    assert.deepEqual(res.json, {
+      ok: false,
+      code: 'presets-unavailable',
+      message: 'the agentPresets roster is unavailable',
+    })
+    assert.equal(missing.calls.presets, 0)
+  } finally {
+    shutdown()
+  }
+
+  const warnings = []
+  const originalWarn = console.warn
+  console.warn = (...args) => warnings.push(args)
+  const failing = await startHost({
+    listPresets: async () => {
+      throw new Error('roster exploded: secret detail')
+    },
+  })
+  try {
+    const res = await post(failing.presetsUrl, undefined, { method: 'GET' })
+    assert.equal(res.status, 503)
+    assert.deepEqual(res.json, {
+      ok: false,
+      code: 'presets-unavailable',
+      message: 'failed to list agent presets',
+    })
+    assert.equal(res.text.includes('secret detail'), false)
+    assert.equal(warnings.length, 1)
+    assert.match(String(warnings[0][0]), /preset/)
+  } finally {
+    console.warn = originalWarn
+    shutdown()
+  }
+})
+
+test('re-injection replaces both routes and dispose unregisters both', async () => {
+  const host = await startHost({ presets: [{ id: 'coding', name: '编程' }] })
+  try {
+    assert.deepEqual([...host.calls.registered].sort(), [PRESETS_PATH, ROUTE_PATH].sort())
+    host.reinject()
+    assert.equal(host.calls.registered.length, 4)
+    assert.deepEqual([...host.calls.unregistered].sort(), [PRESETS_PATH, ROUTE_PATH].sort())
+
+    const presets = await post(host.presetsUrl, undefined, { method: 'GET' })
+    assert.equal(presets.status, 200)
+    assert.equal(presets.json.presets[0].id, 'coding')
+
+    globalThis[SINGLETON].dispose()
+    assert.equal(host.calls.unregistered.length, 4)
+    assert.equal((await post(host.presetsUrl, undefined, { method: 'GET' })).status, 404)
+    assert.equal((await post(host.url, { sessionId: 's1' })).status, 404)
   } finally {
     shutdown()
   }

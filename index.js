@@ -23,6 +23,7 @@ import { failureFacts, retryDelay } from './lib/retry.mjs'
 export { Config }
 
 export const ROUTE_PATH = '/dsh-handover/generate'
+export const PRESETS_PATH = '/dsh-handover/presets'
 
 /** Settings namespace of this plugin, as published by the profile composition. */
 const NAMESPACE = 'dsh-handover'
@@ -98,9 +99,47 @@ export function validateGenerateBody(value) {
   return { ok: true, sessionId: sessionId.trim(), endSeq, windowTurns }
 }
 
+/** Keep only display metadata; diagnostics can be long and extra fields are not ours to expose. */
+function presetMetadata(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  if (typeof value.id !== 'string' || value.id.trim() === '') return null
+  const preset = { id: value.id }
+  if (typeof value.name === 'string' && value.name.trim() !== '') preset.name = value.name
+  if (typeof value.description === 'string' && value.description !== '') preset.description = value.description
+  if (typeof value.order === 'number' && Number.isFinite(value.order)) preset.order = value.order
+  if (typeof value.broken === 'string' && value.broken !== '') preset.broken = value.broken
+  return preset
+}
+
+/** Read-only roster proxy: the client has no direct route to the Host's agentPresets service. */
+async function handlePresets(sctx, req, res) {
+  if (req.method !== 'GET') return fail(res, 405, 'method-not-allowed', 'only GET is supported')
+  const service = sctx.agentPresets
+  if (service === undefined || typeof service.list !== 'function') {
+    return fail(res, 503, 'presets-unavailable', 'the agentPresets roster is unavailable')
+  }
+
+  let listed
+  try {
+    listed = await service.list()
+    if (!Array.isArray(listed)) throw new TypeError('agentPresets.list() returned a non-array')
+  } catch (error) {
+    console.warn('[dsh-handover] agent preset listing failed:', error)
+    return fail(res, 503, 'presets-unavailable', 'failed to list agent presets')
+  }
+
+  const presets = []
+  for (const item of listed) {
+    const preset = presetMetadata(item)
+    if (preset !== null) presets.push(preset)
+  }
+  return send(res, 200, { ok: true, presets })
+}
+
 function createInstance(cfg) {
   let disposed = false
-  let routeOff = null
+  let routeOffs = []
+  let routesAttempted = false
   const controllers = new Set()
   const inflight = new Map()
   const active = new Map()
@@ -110,29 +149,43 @@ function createInstance(cfg) {
 
   function start(ctx) {
     const warnTimer = setTimeout(() => {
-      if (disposed || routeOff !== null) return
-      console.warn('[dsh-handover] not activated after 5s: requires webServer, sessionQuery, and llm services')
+      if (disposed || routesAttempted) return
+      console.warn('[dsh-handover] not activated after 5s: requires webServer, sessionQuery, llm, and agentPresets services')
     }, NOT_READY_WARN_MS)
 
-    ctx.inject(['webServer', 'sessionQuery', 'llm'], (sctx) => {
+    ctx.inject(['webServer', 'sessionQuery', 'llm', 'agentPresets'], (sctx) => {
       clearTimeout(warnTimer)
       if (disposed) return
 
       // 依赖消失再出现时 inject 会再次回调：先注销旧路由，避免同一路径注册两遍。
-      if (routeOff !== null) unregisterRoute()
-      try {
-        routeOff = sctx.webServer.register({
-          kind: 'exact',
+      if (routeOffs.length > 0) unregisterRoute()
+      routesAttempted = true
+      const routes = [
+        {
           path: ROUTE_PATH,
-          auth: 'required',
           handler: (req, res) => {
             handle(sctx, cfg, instance, req, res)
           },
-        })
-      } catch (error) {
-        routeOff = null
-        console.warn('[dsh-handover] route registration failed:', error)
-        return
+        },
+        {
+          path: PRESETS_PATH,
+          handler: (req, res) => {
+            handlePresets(sctx, req, res)
+          },
+        },
+      ]
+      for (const route of routes) {
+        try {
+          const off = sctx.webServer.register({
+            kind: 'exact',
+            path: route.path,
+            auth: 'required',
+            handler: route.handler,
+          })
+          if (typeof off === 'function') routeOffs.push(off)
+        } catch (error) {
+          console.warn('[dsh-handover] route registration failed:', route.path, error)
+        }
       }
 
       if (typeof sctx.effect === 'function') {
@@ -144,9 +197,9 @@ function createInstance(cfg) {
   }
 
   function unregisterRoute() {
-    const off = routeOff
-    routeOff = null
-    if (typeof off === 'function') {
+    const offs = routeOffs
+    routeOffs = []
+    for (const off of offs) {
       try {
         off()
       } catch (error) {

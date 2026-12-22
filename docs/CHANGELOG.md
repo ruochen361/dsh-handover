@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## v0.5.1 — 2026-12-22（F4：跨 workspace 交接）
+
+### 目标 workspace 选择（F4）
+
+- 轮数选择弹窗新增「目标 workspace」下拉：选项来自 slot 标准 props `useWorkspaces`（`{ items: WorkspaceView[] }`，兼容数组），列出全部 workspace、不用 `sessionIds` 过滤（其它 workspace 的 `sessionIds` 可能为空）；默认选中当前会话所在的 workspace（`sessionIds.includes(sessionId)`）。找不到所属 workspace 时显示禁用占位项，仍可手动选其它 workspace。`default-workspace` 哨兵标题显示为本地化的「默认工作区」，无标题时退回路径 basename。选择只存在预览状态 `preview.workspaceId`，取消/关闭即丢弃，重新打开回到当前会话所在 workspace。
+- 选中的目标 workspace **不进入** generate 请求体、缓存键或单飞键（仍是 7 个配置键，Host 无改动）。确认写入时才把目标 `workspaceId` 传给 `connectWorkspace(目标 wsId[, { agentPreset }])`——走与新会话相同的复用/创建路径，preset 与 workspace 可同时生效。
+- 确认写入前会按当前 workspace 列表重新解析目标；若选过的目标在确认前被移除，显式报错并回到 `error`（不静默改投当前 workspace）；未选时仍按当前会话所属 workspace 解析（找不到时报旧错误）。
+- 预览层显示「目标 workspace：{名称}」。新增文案中英双语内联进 `client.js`。
+
+### 测试与文档
+
+- 测试 111 例 / 9 文件全绿：`client` 新增 5 例（列出全部 workspace 且默认当前所属、跨 workspace 选择只改 `connectWorkspace` 的 wsId 不改 generate 请求体；workspace 与 preset 同时传给 `connectWorkspace`；关闭弹窗或预览丢弃选择、重开回到当前 workspace；目标 workspace 被移除时显式失败且不写草稿；会话不属于任何 workspace 时仍有占位提示并可手动选择）。原 2 个 preset 用例的选项过滤改用 `data-dsh-handover-preset-option`，以适配新增的 workspace 选项。
+- DESIGN §1–§5 / §10 / §14–§16、README、ROADMAP F4 进度、AGENTS 基线与 CHANGELOG 同步。只改 `client.js`，刷新页面 Ctrl+R 即可生效。
+- **真机验收**：用户于 2026-12-22 确认 F4 真机验收通过；自动测试覆盖 Client 的 workspace 列表、选择与写入参数。
+
 ## v0.5.0 — 2026-12-22（F3：交接弹窗可选目标 preset）
 
 ### 目标 preset 选择（F3）
@@ -13,7 +28,7 @@
 
 - 测试 106 例 / 9 文件全绿，`node --check index.js` 与 `node --check client.js` 通过：`host-route` 45 例（新增 GET 成功/过滤、405、服务缺失或列表失败 503、依赖重入注销）；`client` 11 例（新增弹窗加载并选中「研究」后写入时传 `agentPreset`、关闭重开后迟到响应被丢弃、失败/重试/默认降级路径）。
 - DESIGN §3–§7 / §10 / §14–§17、README（特性、使用、依赖说明）、ROADMAP F3 进度、AGENTS 当前基线与 CHANGELOG 同步。
-- **真机待验收**：在已加载新 Host 与 Client 的环境中确认下拉显示该 workspace 的 preset、`broken` 项置灰，以及选「研究」后新会话实际使用研究 preset、不选时行为不变；自动测试只覆盖 Host 列表契约与 Client 状态/调用参数。
+- **真机验收**：用户于 2026-12-22 确认 F3 真机验收通过；自动测试覆盖 Host 列表契约与 Client 状态/调用参数。
 
 ## v0.4.2 — 2026-12-19（交接生成按 provider 的 DSH 重试策略自动重试）
 

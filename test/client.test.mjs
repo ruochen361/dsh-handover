@@ -1078,7 +1078,9 @@ test('loads presets, disables broken choices, and carries the selected preset th
     nodes = harness.render()
     select = nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-preset'] === 'true')
     assert.equal(select.props.disabled, false)
-    const options = nodes.filter(node => node.tag === 'option')
+    const options = nodes.filter(
+      node => node.tag === 'option' && node.props['data-dsh-handover-preset-option'] === 'true',
+    )
     assert.deepEqual(
       options.map(option => option.props.value),
       ['', 'research', 'broken', 'coding', 'bare'],
@@ -1113,6 +1115,291 @@ test('loads presets, disables broken choices, and carries the selected preset th
     assert.deepEqual(harness.calls.connectArgs, [['w1', { agentPreset: 'research' }]])
     assert.equal(harness.calls.drafts.length, 1)
     assert.deepEqual(harness.calls.order, ['connect', 'retain', 'draft', 'open', 'release'])
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+// F4: 跨 workspace 交接 —— 列表来自标准 props，默认当前会话所在 workspace。
+const f4WorkspaceList = () => [
+  { workspaceId: 'w1', title: 'A 项目', path: 'C:\\work\\a', sessionIds: ['s1'] },
+  { workspaceId: 'w2', title: 'B 项目', path: 'C:\\work\\b', sessionIds: [] },
+  {
+    workspaceId: 'w3',
+    title: 'default-workspace',
+    path: 'C:\\Users\\demo\\Documents\\deepseek-harness\\default-workspace',
+    sessionIds: ['s9'],
+  },
+]
+
+const f4GeneratePayload = () => ({
+  ok: true,
+  prompt: '## 目标\n\n任务',
+  model: { provider: 'demo', model: 'demo-model' },
+  stats: { turns: 1, elapsedMs: 10 },
+  missing: [],
+  draft: { mode: 'append' },
+})
+
+function f4ClickHandover(nodes) {
+  nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover'] !== undefined).props.onClick()
+}
+
+test('lists every workspace, defaults to the session workspace, and connects to a chosen workspace without touching the generate request', async () => {
+  const harness = createPickerHarness()
+  const zh = harness.dictionaries.at(-1).zh
+  harness.rootProps.useWorkspaces = f4WorkspaceList
+  harness.setFetch(async (url, options = {}) => {
+    if (url === '/dsh-handover/presets') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, presets: [] }) }
+    }
+    assert.equal(url, '/dsh-handover/generate')
+    assert.equal(options.method, 'POST')
+    return { ok: true, status: 200, json: async () => f4GeneratePayload() }
+  })
+  try {
+    let nodes = harness.reset()
+    f4ClickHandover(nodes)
+    nodes = harness.render()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+    let select = nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-workspace'] === 'true')
+    assert.ok(select, 'the picker should expose a workspace select')
+    assert.equal(select.props.value, 'w1', 'the workspace that owns the session must be the default')
+    assert.equal(select.props.disabled, false)
+    const options = nodes.filter(
+      node => node.tag === 'option' && node.props['data-dsh-handover-workspace-option'] === 'true',
+    )
+    assert.deepEqual(
+      options.map(option => option.props.value),
+      ['w1', 'w2', 'w3'],
+      'every workspace must be listed — an empty sessionIds list must not hide a target',
+    )
+    assert.equal(options[0].children.join(''), 'A 项目')
+    assert.equal(options[1].children.join(''), 'B 项目')
+    assert.equal(options[2].children.join(''), zh.pickWorkspaceDefault, 'the sentinel default title is localized')
+    assert.equal(options[0].props.title, 'C:\\work\\a')
+
+    // 选到还没有任何会话的 B 项目
+    select.props.onChange({ target: { value: 'w2' } })
+    nodes = harness.render()
+    select = nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-workspace'] === 'true')
+    assert.equal(select.props.value, 'w2')
+    nodes.find(node => node.tag === 'button' && node.children.includes(zh.pickConfirm)).props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+
+    const generate = harness.calls.fetch.find(call => call.method === 'POST')
+    assert.deepEqual(generate.body, { sessionId: 's1', endSeq: 42 }, 'the F4 target must not enter the generate request')
+    assert.equal(Object.hasOwn(generate.body, 'workspaceId'), false)
+    const target = nodes.find(node => node.props['data-dsh-handover-target-workspace'] === 'true')
+    assert.ok(target, 'the preview must show where the draft will go')
+    assert.deepEqual(target.children, [zh.previewTarget.replace('{name}', 'B 项目')])
+
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write').props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.deepEqual(harness.calls.connectArgs, [['w2']], 'the chosen workspace id is the first connectWorkspace argument')
+    assert.equal(harness.calls.drafts.length, 1)
+    assert.deepEqual(harness.calls.order, ['connect', 'retain', 'draft', 'open', 'release'])
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('a cross-workspace target and a preset travel together to connectWorkspace', async () => {
+  const harness = createPickerHarness()
+  const zh = harness.dictionaries.at(-1).zh
+  harness.rootProps.useWorkspaces = f4WorkspaceList
+  harness.setFetch(async (url) => {
+    if (url === '/dsh-handover/presets') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, presets: [{ id: 'research', name: '研究', order: 1 }] }),
+      }
+    }
+    assert.equal(url, '/dsh-handover/generate')
+    return { ok: true, status: 200, json: async () => f4GeneratePayload() }
+  })
+  try {
+    let nodes = harness.reset()
+    f4ClickHandover(nodes)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+    const workspaceSelect = nodes.find(
+      node => node.tag === 'select' && node.props['data-dsh-handover-workspace'] === 'true',
+    )
+    const presetSelect = nodes.find(
+      node => node.tag === 'select' && node.props['data-dsh-handover-preset'] === 'true',
+    )
+    workspaceSelect.props.onChange({ target: { value: 'w2' } })
+    nodes = harness.render()
+    nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-preset'] === 'true')
+      .props.onChange({ target: { value: 'research' } })
+    nodes = harness.render()
+    assert.equal(
+      nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-workspace'] === 'true').props.value,
+      'w2',
+    )
+    assert.equal(
+      nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-preset'] === 'true').props.value,
+      'research',
+    )
+    nodes.find(node => node.tag === 'button' && node.children.includes(zh.pickConfirm)).props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+    const generate = harness.calls.fetch.find(call => call.method === 'POST')
+    assert.deepEqual(generate.body, { sessionId: 's1', endSeq: 42 })
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write').props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.deepEqual(harness.calls.connectArgs, [['w2', { agentPreset: 'research' }]])
+    assert.deepEqual(harness.calls.order, ['connect', 'retain', 'draft', 'open', 'release'])
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('closing the picker or the preview discards the workspace choice and reopening starts from the current workspace', async () => {
+  const harness = createPickerHarness()
+  const zh = harness.dictionaries.at(-1).zh
+  harness.rootProps.useWorkspaces = f4WorkspaceList
+  harness.setFetch(async (url) => {
+    if (url === '/dsh-handover/presets') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, presets: [] }) }
+    }
+    assert.equal(url, '/dsh-handover/generate')
+    return { ok: true, status: 200, json: async () => f4GeneratePayload() }
+  })
+  try {
+    let nodes = harness.reset()
+    f4ClickHandover(nodes)
+    nodes = harness.render()
+    nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-workspace'] === 'true')
+      .props.onChange({ target: { value: 'w2' } })
+    nodes = harness.render()
+    nodes.find(node => node.tag === 'button' && node.children.includes(zh.pickCancel)).props.onClick()
+    nodes = harness.render()
+    assert.equal(nodes.some(node => node.props.role === 'dialog'), false)
+    f4ClickHandover(nodes)
+    nodes = harness.render()
+    assert.equal(
+      nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-workspace'] === 'true').props.value,
+      'w1',
+      'cancelling must not remember the previous target workspace',
+    )
+
+    nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-workspace'] === 'true')
+      .props.onChange({ target: { value: 'w2' } })
+    nodes = harness.render()
+    nodes.find(node => node.tag === 'button' && node.children.includes(zh.pickConfirm)).props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+    const closePreview = nodes.find(
+      node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'cancel',
+    )
+    assert.ok(closePreview, 'the preview should still expose its cancel action')
+    closePreview.props.onClick()
+    nodes = harness.render()
+    assert.equal(harness.calls.connectArgs.length, 0, 'closing the preview must not connect anywhere')
+    f4ClickHandover(nodes)
+    nodes = harness.render()
+    assert.equal(
+      nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-workspace'] === 'true').props.value,
+      'w1',
+      'a closed preview must not leak its target into the next handover',
+    )
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('a target workspace removed after confirmation fails visibly instead of writing into another workspace', async () => {
+  const harness = createPickerHarness()
+  const zh = harness.dictionaries.at(-1).zh
+  harness.rootProps.useWorkspaces = f4WorkspaceList
+  harness.setFetch(async (url) => {
+    if (url === '/dsh-handover/presets') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, presets: [] }) }
+    }
+    assert.equal(url, '/dsh-handover/generate')
+    return { ok: true, status: 200, json: async () => f4GeneratePayload() }
+  })
+  try {
+    let nodes = harness.reset()
+    f4ClickHandover(nodes)
+    nodes = harness.render()
+    nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-workspace'] === 'true')
+      .props.onChange({ target: { value: 'w2' } })
+    nodes = harness.render()
+    nodes.find(node => node.tag === 'button' && node.children.includes(zh.pickConfirm)).props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+
+    // w2 在预览期间被移除（其它 workspace 还在）
+    harness.rootProps.useWorkspaces = () => [
+      { workspaceId: 'w1', title: 'A 项目', sessionIds: ['s1'] },
+    ]
+    nodes = harness.render()
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write').props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+    assert.equal(harness.calls.connectArgs.length, 0, 'must not silently fall back to the current workspace')
+    assert.equal(harness.calls.drafts.length, 0)
+    assert.ok(
+      nodes.some(
+        node => typeof node.props.title === 'string' && node.props.title.includes(zh.errorNoTargetWorkspace),
+      ),
+      'the removal must be reported to the user',
+    )
+  } finally {
+    harness.restoreFetch()
+  }
+})
+
+test('a session missing from every workspace shows a placeholder and still lets the user pick a target', async () => {
+  const harness = createPickerHarness()
+  const zh = harness.dictionaries.at(-1).zh
+  harness.rootProps.useWorkspaces = () => [
+    { workspaceId: 'w1', title: 'A 项目', sessionIds: [] },
+    { workspaceId: 'w2', title: 'B 项目', sessionIds: [] },
+  ]
+  harness.setFetch(async (url) => {
+    if (url === '/dsh-handover/presets') {
+      return { ok: true, status: 200, json: async () => ({ ok: true, presets: [] }) }
+    }
+    assert.equal(url, '/dsh-handover/generate')
+    return { ok: true, status: 200, json: async () => f4GeneratePayload() }
+  })
+  try {
+    let nodes = harness.reset()
+    f4ClickHandover(nodes)
+    nodes = harness.render()
+    const select = nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-workspace'] === 'true')
+    assert.equal(select.props.value, '', 'no owning workspace means no implicit target')
+    const placeholder = nodes.find(
+      node => node.tag === 'option' && node.props['data-dsh-handover-workspace-option'] === 'true'
+        && node.props.value === '',
+    )
+    assert.ok(placeholder, 'a placeholder should explain why nothing is preselected')
+    assert.equal(placeholder.props.disabled, true)
+    assert.ok(placeholder.children.includes(zh.pickWorkspaceMissing))
+    select.props.onChange({ target: { value: 'w2' } })
+    nodes = harness.render()
+    nodes.find(node => node.tag === 'button' && node.children.includes(zh.pickConfirm)).props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    nodes = harness.render()
+    nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-action'] === 'write').props.onClick()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.deepEqual(harness.calls.connectArgs, [['w2']])
   } finally {
     harness.restoreFetch()
   }
@@ -1155,7 +1442,12 @@ test('preset loading failure is retryable and confirming the default leaves conn
     let select = nodes.find(node => node.tag === 'select' && node.props['data-dsh-handover-preset'] === 'true')
     assert.ok(select)
     assert.equal(select.props.disabled, true, 'a failed roster leaves the default-only select disabled')
-    assert.deepEqual(nodes.filter(node => node.tag === 'option').map(option => option.props.value), [''])
+    assert.deepEqual(
+      nodes
+        .filter(node => node.tag === 'option' && node.props['data-dsh-handover-preset-option'] === 'true')
+        .map(option => option.props.value),
+      [''],
+    )
     assert.ok(nodes.some(node => node.children.includes(zh.pickPresetsFailed)))
     const retry = nodes.find(node => node.tag === 'button' && node.props['data-dsh-handover-preset-retry'] === 'true')
     assert.ok(retry, 'a failed roster should expose a retry button')
@@ -1168,7 +1460,9 @@ test('preset loading failure is retryable and confirming the default leaves conn
     assert.equal(select.props.disabled, false)
     assert.equal(select.props.value, '')
     assert.deepEqual(
-      nodes.filter(node => node.tag === 'option').map(option => option.props.value),
+      nodes
+        .filter(node => node.tag === 'option' && node.props['data-dsh-handover-preset-option'] === 'true')
+        .map(option => option.props.value),
       ['', 'research'],
     )
     assert.equal(rosterAttempts, 2)

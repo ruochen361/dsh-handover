@@ -1,13 +1,13 @@
 # dsh-handover · 设计文档
 
-> 版本 0.5.0 · 2026-12-22（2026-12-08 实现 v0.1：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过；同日实现 v0.2：配置迁移到 `Config` + schemastery schema，7 个字段补 `.volatile()`，非法值在激活时报错；2026-12-09 补齐：这版插件页不自动画表单，由 `client.js` 通过 `plugins.bundle.config` 槽自带配置表单；保存走插件自己的 `?save=1` 路由——桌面端 settings RPC 的响应回不到插件组件，直连 `form.mutate` 会永远停在“保存中”；2026-12-11 增加点击交接时的轮数选择弹窗与可选 `windowTurns` 请求覆盖；2026-12-13 适配 DSH 0.3.0-rc.1：`settings.describe()` 改返回数组、客户端 `configForms` 改走 `ctx.get()`、依赖与 `engines` 升版；2026-12-17 v0.4.0：按 DSH 0.3.0-rc.3 复核平台契约（F0）；F1 生成成功后先进可编辑预览层（textarea + 复制 / 取消 / 写入新会话），确认后才建会话写草稿并导航，响应新增 `missing`，`engines.dsh` 下界提到 `>=0.3.0-rc.3`；2026-12-18 v0.4.1：F2 缺口提示——预览层把素材未提及段落与写入前自检（缺段 / 空段 / 仍为「（未提及）」）标黄；2026-12-19 v0.4.2：交接生成复用 provider 的 DSH 重试策略，瞬时失败自动退避重试；2026-12-22 v0.5.0：F3 弹窗可选目标 preset——Host 只读 presets 代理、`broken` 置灰、确认写入时传 `connectWorkspace(..., { agentPreset })`；106 项测试通过）
-> 目标运行时：DSH `0.3.0-rc.3`（`cordis_inspect` Runtime 实测，2026-12-17 复核；§5 全部结论已按 rc.3 重核；v0.4.2 的重试契约与 v0.5.0 的 preset 契约按安装的 `0.3.0-rc.4` 运行时补核，见 §5）
-> 状态：v0.1 / v0.2 / v0.3 / v0.4 / v0.4.1 / v0.4.2 / v0.5.0 已实现（零构建 ESM bundle，`index.js` / `client.js` / `lib/`），106 项测试全绿；配置表单与预览层已通过 Client 渲染 smoke 测试，配置保存路径为 Host 代理路由，F0/F1 按 §14 清单实测通过；F3 的 preset 选择仅通过自动测试，真机待验收
+> 版本 0.5.1 · 2026-12-22（2026-12-08 实现 v0.1：Host 路由 + 摘要 + 提示词 + Client 按钮与草稿写入，55 项测试通过；同日实现 v0.2：配置迁移到 `Config` + schemastery schema，7 个字段补 `.volatile()`，非法值在激活时报错；2026-12-09 补齐：这版插件页不自动画表单，由 `client.js` 通过 `plugins.bundle.config` 槽自带配置表单；保存走插件自己的 `?save=1` 路由——桌面端 settings RPC 的响应回不到插件组件，直连 `form.mutate` 会永远停在“保存中”；2026-12-11 增加点击交接时的轮数选择弹窗与可选 `windowTurns` 请求覆盖；2026-12-13 适配 DSH 0.3.0-rc.1：`settings.describe()` 改返回数组、客户端 `configForms` 改走 `ctx.get()`、依赖与 `engines` 升版；2026-12-17 v0.4.0：按 DSH 0.3.0-rc.3 复核平台契约（F0）；F1 生成成功后先进可编辑预览层（textarea + 复制 / 取消 / 写入新会话），确认后才建会话写草稿并导航，响应新增 `missing`，`engines.dsh` 下界提到 `>=0.3.0-rc.3`；2026-12-18 v0.4.1：F2 缺口提示——预览层把素材未提及段落与写入前自检（缺段 / 空段 / 仍为「（未提及）」）标黄；2026-12-19 v0.4.2：交接生成复用 provider 的 DSH 重试策略，瞬时失败自动退避重试；2026-12-22 v0.5.0：F3 弹窗可选目标 preset——Host 只读 presets 代理、`broken` 置灰、确认写入时传 `connectWorkspace(..., { agentPreset })`；同日 v0.5.1：F4 跨 workspace 交接——弹窗可选目标 workspace（默认当前会话所属，列出全部），确认写入时传 `connectWorkspace(目标wsId, { agentPreset }?)`；111 项测试通过）
+> 目标运行时：DSH `0.3.0-rc.3`（`cordis_inspect` Runtime 实测，2026-12-17 复核；§5 全部结论已按 rc.3 重核；v0.4.2 的重试契约、v0.5.0 的 preset 契约与 v0.5.1 的 workspace 契约按安装的 `0.3.0-rc.4` 运行时补核，见 §5）
+> 状态：v0.1 / v0.2 / v0.3 / v0.4 / v0.4.1 / v0.4.2 / v0.5.0 / v0.5.1 已实现（零构建 ESM bundle，`index.js` / `client.js` / `lib/`），111 项测试全绿；配置表单与预览层已通过 Client 渲染 smoke 测试，配置保存路径为 Host 代理路由，F0/F1 按 §14 清单实测通过；F3 的 preset 选择已由用户于 2026-12-22 真机验收通过；F4 的跨 workspace 交接已由用户于 2026-12-22 真机验收通过
 
 ## 1. 结论先行
 
 用户在某轮结束后点一下「交接」，先选好折叠最近几轮，Host 读出该会话截至这一轮的持久事件，折叠成一份有预算上限的素材，
-调用 `ctx.llm.stream` 生成六段式任务书，瞬时失败按当前 provider 的 DSH 重试策略自动重试（v0.4.2）；Client 先把任务书放进**可编辑的预览层**（v0.4 起，确认前不建会话），用户确认后再 `connectWorkspace` 复用/新建 blank，把（编辑后的）任务书写进它的**输入框草稿**并导航过去——不发送，用户自己改、自己换模型、自己决定发不发。交接前可在弹窗里显式选目标 preset（v0.5.0），不选则沿用原有默认行为。
+调用 `ctx.llm.stream` 生成六段式任务书，瞬时失败按当前 provider 的 DSH 重试策略自动重试（v0.4.2）；Client 先把任务书放进**可编辑的预览层**（v0.4 起，确认前不建会话），用户确认后再 `connectWorkspace` 复用/新建 blank，把（编辑后的）任务书写进它的**输入框草稿**并导航过去——不发送，用户自己改、自己换模型、自己决定发不发。交接前可在弹窗里显式选目标 preset（v0.5.0），不选则沿用原有默认行为；v0.5.1 起还可在同一弹窗里选目标 workspace（默认当前会话所在的 workspace，列出全部 workspace、不限有没有会话），确认写入时走同一条 `connectWorkspace(目标 workspaceId, …)` 路径，preset 与 workspace 可同时生效。
 
 v0.1 范围（必须全部做到）：
 
@@ -21,7 +21,7 @@ v0.1 范围（必须全部做到）：
 - 不自动发送，不自动建会话之外的任何写操作。
 - 不复制历史事件、不 fork、不继承血缘（与 fork 的本质区别）。
 - 不读磁盘上的文件内容，只使用会话日志里已有的事件文本。
-- 不跨 workspace（沿用当前会话所属 workspace）；不自动继承原会话 preset——v0.5.0 起可在弹窗显式为这次新会话选 preset，不选则回到 Host 默认 preset。
+- 默认沿用当前会话所属 workspace；v0.5.1 起可在弹窗里显式换到其它 workspace（跨 workspace 交接）；不自动继承原会话 preset——v0.5.0 起可在弹窗显式为这次新会话选 preset，不选则回到 Host 默认 preset。
 - 不暴露给 Agent 的 tool（这是带导航的用户动作，见 `references/user-actions.md` 的「用户专属动作」）。
 
 ## 2. 问题与定位
@@ -30,7 +30,7 @@ v0.1 范围（必须全部做到）：
 |---|---|---|
 | 新会话上下文 | 完整复制事件前缀，逐字继承 | 只有一份任务书，无历史 |
 | 每步成本 | 背着全量历史 | 从零开始，只带结论 |
-| 可换的东西 | workspace 内、模型可换 | preset / model 可换；跨 workspace 是后续 F4 |
+| 可换的东西 | workspace 内、模型可换 | preset / model / workspace 可换（F4） |
 | 适合 | 继续同一段推理 | 换人接手、换方向、压缩重启 |
 | 代价 | 上下文膨胀、旧噪声 | 细节丢失，依赖摘要质量 |
 
@@ -46,8 +46,9 @@ v0.1 范围（必须全部做到）：
 已完成回合
    │  点击回合尾部的「交接」
    ▼
-[弹窗：交接最近几轮？目标 preset？] ──取消 / Esc──▶ 关闭弹窗，不调用模型
+[弹窗：交接最近几轮？目标 preset？目标 workspace？] ──取消 / Esc──▶ 关闭弹窗，不调用模型
    │  打开时 GET /dsh-handover/presets → 目标 preset 下拉（默认不指定；broken 置灰；失败可重试/不阻断默认）
+   │  目标 workspace 下拉（useWorkspaces 标准 props 的全部 workspace；默认当前会话所属，不用 sessionIds 过滤）
    │  预设 1 / 3 / 5 / 10 / 20 / 全部（>100 时显示「最近 100 轮」），或输入 1–100；留空 = 配置默认
    ▼
 [按钮: 生成中 3s…] ──POST /dsh-handover/generate { sessionId, endSeq, windowTurns? }──▶ Host
@@ -63,9 +64,10 @@ v0.1 范围（必须全部做到）：
    │  可编辑、可复制；显示模型名、素材统计、素材未提及的段落、写入前缺口自检、计费提示
    │  「写入新会话」或 Ctrl+Enter（内容空白时禁用；双击只写一次）
    ▼
+const targetWsId = previewWorkspace.workspaceId   // 弹窗选的目标 workspace；默认当前会话所属
 const newId = selectedPreset
-  ? await ctx.uiWorkspace.connectWorkspace(wsId, { agentPreset: selectedPreset })
-  : await ctx.uiWorkspace.connectWorkspace(wsId)  // 不选时仍单参数调用；复用/新建 blank，返回 SessionId
+  ? await ctx.uiWorkspace.connectWorkspace(targetWsId, { agentPreset: selectedPreset })
+  : await ctx.uiWorkspace.connectWorkspace(targetWsId)  // 不选 preset 时仍单参数调用；复用/新建 blank，返回 SessionId
    │
    ▼
 conversation.input.requestDraftInitialization(binding, { prompt: 编辑后的文本, whenDraftExists: 'append' })
@@ -82,6 +84,8 @@ ctx.uiWorkspace.openSession(newSessionId)         // 只有写入成功才导航
 - 生成失败（按 provider 策略自动重试后仍失败）→ 按钮原地显示「生成失败 · 重试」，不导航、不建会话。
 - 弹窗输入不是 1–100 的整数 → 行内提示，不关闭、不调用模型；留空则沿用配置。
 - preset 列表加载失败 / 返回空前 → 显示警告或提示，仍可不选并确认；失败时可重试；关闭弹窗后本次选择丢弃。
+- 当前会话不属于任何 workspace → 目标 workspace 下拉显示禁用占位项（「未找到当前会话的 workspace」），仍可手动选其它 workspace；一个可选的 workspace 都没有时写入会报「找不到当前会话的 workspace」。
+- 确认前目标 workspace 被移除 → 显式报错「找不到目标 workspace，它可能已被移除」，不调用 `connectWorkspace`、不写草稿，也不静默改投当前 workspace。
 - 预览层取消 / Esc / 点遮罩 → 不建会话、不产生 blank；本次模型调用已经发生并计费（预览层写明）。
 - 预览里编辑过 → 写进草稿的是编辑后文本原文：不二次补段、不再清洗；全删空则「写入新会话」禁用。
 - 用户离开页面 / 切换会话 → Client abort 请求；Host 收到连接关闭后 abort 在飞的 `llm.stream` 或重试退避等待。
@@ -96,6 +100,7 @@ ctx.uiWorkspace.openSession(newSessionId)         // 只有写入成功才导航
 │   └─ HandoverButton(props: turn, seq, sessionId)                       │
 │        ├─ fetch POST /dsh-handover/generate  (same-origin, cookie)     │
 │        ├─ 弹窗打开时 GET /dsh-handover/presets → 目标 preset 下拉（可选）│
+│        ├─ 弹窗的「目标 workspace」下拉来自 useWorkspaces 标准 props      │
 │        ├─ 预览层（可编辑 textarea / 复制 / 取消）                       │
 │        └─ 确认后 connectWorkspace → requestDraftInitialization → openSession → release │
 └────────────────────────────────────────────────────────────────────────┘
@@ -120,7 +125,7 @@ ctx.uiWorkspace.openSession(newSessionId)         // 只有写入成功才导航
 | `lib/digest.mjs` | 纯函数：事件 → 素材文本 + 统计 | 无 |
 | `lib/prompt.mjs` | system prompt、输出模板、结果清洗 | 无 |
 | `lib/config.mjs` | 默认配置 + 合并 | 无 |
-| `client.js` | 槽位注册、按钮状态机、请求、草稿写入；zh/en 文案内联（`locale.register` 注册，不再拆 JSON） | `slots` `uiWorkspace` `locale` `sessions` `conversation` |
+| `client.js` | 槽位注册、按钮状态机、请求、目标 workspace / preset 选择、草稿写入；zh/en 文案内联（`locale.register` 注册，不再拆 JSON） | `slots` `uiWorkspace` `locale` `sessions` `conversation` |
 | `test/*.test.mjs` | 折叠、截断、路由契约 | `node:test` |
 
 Host 侧不 import 任何 `@deepseek-ai/*`；Client 侧只 `require('react')`，其余用浏览器原生 API。
@@ -143,6 +148,7 @@ Host 侧不 import 任何 `@deepseek-ai/*`；Client 侧只 `require('react')`，
 | `SessionEventMap['request/header']` | `{ header: EpochHeader; reason; startsSeries? }`，`header.config` 即 `LlmCallConfig` | 取会话实际使用的模型 |
 | `SessionEventMap['turn/end']` | `{ turn: number; reason: TurnEndReason }`；rc.3 的 `TurnEndReason` 是 `completed \| aborted{reason} \| blocked \| error{error} \| max-tokens \| interrupted \| forked` | 回合边界 |
 | Client `ctx.uiWorkspace.connectWorkspace` | `(workspaceId: WorkspaceId, options?: Pick<StartSessionOptions, 'agentPreset'>) => Promise<SessionId>`（rc.3 只有 `agentPreset` 一个可选参数，F3 用） | 复用/新建 blank，拿到真实会话 id |
+| Client `useWorkspaces` 标准 props | `props.useWorkspaces(selector)` 返回 `WorkspaceSnapshot \| WorkspaceView[]`；快照 `{ items: WorkspaceView[] }`，`WorkspaceView` 至少有 `workspaceId` / `path` / `title` / `sessionIds`（v0.5.1 按安装的 0.3.0-rc.4 契约核对） | 弹窗的「目标 workspace」下拉；当前所属按 `sessionIds.includes(sessionId)` 判定 |
 | Client `ctx.uiWorkspace.openSession` | `(target: SessionTarget) => void` | 草稿写入成功后导航 |
 | Client `ctx.get('sessions').binding` | `(id: SessionId) => SessionBinding` | 草稿写入的目标 |
 | `conversation.input.requestDraftInitialization` | `(binding, options: DraftInitializationOptions) => 'applied' \| 'preserved' \| 'blocked'` | 写草稿并返回真实三态 |
@@ -158,7 +164,9 @@ Host 侧不 import 任何 `@deepseek-ai/*`；Client 侧只 `require('react')`，
 
 **重试契约（v0.4.2，2026-12-19 按安装的 DSH 0.3.0-rc.4 包源核对）**：`ctx.llm.providerRetryPolicy(provider)` 返回注册 provider 时解析好的策略：`{ mode: 'normal', maxRetries, retryableCodes, initialDelayMs, maxDelayMs, jitterRatio }` 或 `{ mode: 'always', initialDelayMs, maxDelayMs, jitterRatio }`。DSH 默认 normal：最多 5 次重试，`retryableCodes = EMPTY_RESPONSE / INVALID_TOOL_ARGUMENTS / RATE_LIMIT / SERVER / TIMEOUT / TRANSPORT`，退避 500 ms 起、封顶 10 s、抖动比例 0.1。会话内 `dsh-llm-retry` 的 recover：`always` 不看 code 与次数；`normal` 先看 code 白名单再看 `previousRetry < maxRetries`；有效 `failure.providerRetryAfterMs`（正有限数）不超过 `maxDelayMs` 时直接采用，超过时 `normal` 放弃重试、`always` 退回本地退避。退避公式：`min(min(initialDelayMs * 2^(retry-1), maxDelayMs) * (1 - jitterRatio + 2 * jitterRatio * random()), maxDelayMs)`。交接是直连 `llm.stream`，没有 agent loop，所以在 Host `generate` 里实现同一套策略；重试计数在每个 HTTP 请求内从 0 起，不写会话事件。
 
-**目标 preset 契约（v0.5.0，2026-12-22 按安装的 DSH 0.3.0-rc.4 运行时与包源核对）**：Host 的 `agentPresets` 服务提供 `list(): Promise<AgentPreset[]>`，读取全部已声明 preset（含激活失败的）；`AgentPreset` 至少有 `id`，以及可选的 `name` / `description` / `order` / `broken`（`broken` 是失败原因字符串）。Host 只经 `GET /dsh-handover/presets` 返回这些显示字段的白名单，不透传其它字段；Client 侧没有可靠的直连出口。`connectWorkspace(workspaceId, options?)` 的 `options` 可选类型是 `Pick<StartSessionOptions, 'agentPreset'>`；安装版说明写明会复用第一个可复用 blank，并按请求的 `agentPreset` 过滤可复用的 blank（未列 preset 或相同 preset）。不传 `options` 时保持旧行为（不复用其它 preset 的 blank）；传 `{ agentPreset }` 时只有该 preset 或未指定 preset 的 blank 会被复用，否则新建。`agentPreset` 只影响新会话创建，不进入 `generate` 请求或缓存键；该契约未在真机上做 F3 点验（仅按安装版源码/接口核对与自动测试）。
+**目标 preset 契约（v0.5.0，2026-12-22 按安装的 DSH 0.3.0-rc.4 运行时与包源核对）**：Host 的 `agentPresets` 服务提供 `list(): Promise<AgentPreset[]>`，读取全部已声明 preset（含激活失败的）；`AgentPreset` 至少有 `id`，以及可选的 `name` / `description` / `order` / `broken`（`broken` 是失败原因字符串）。Host 只经 `GET /dsh-handover/presets` 返回这些显示字段的白名单，不透传其它字段；Client 侧没有可靠的直连出口。`connectWorkspace(workspaceId, options?)` 的 `options` 可选类型是 `Pick<StartSessionOptions, 'agentPreset'>`；安装版说明写明会复用第一个可复用 blank，并按请求的 `agentPreset` 过滤可复用的 blank（未列 preset 或相同 preset）。不传 `options` 时保持旧行为（不复用其它 preset 的 blank）；传 `{ agentPreset }` 时只有该 preset 或未指定 preset 的 blank 会被复用，否则新建。`agentPreset` 只影响新会话创建，不进入 `generate` 请求或缓存键；该契约按安装版源码/接口核对并有自动测试，F3 已由用户于 2026-12-22 真机验收通过。
+
+**目标 workspace 契约（v0.5.1，2026-12-22 按安装的 DSH 0.3.0-rc.4 运行时与包源核对）**：`WorkspaceView`（`dsh-client-ui-workspace` 的 snapshot 条目）至少有 `workspaceId` / `path` / `title` / `sessionIds`；`useWorkspaces` 是 slot 组件的全局标准 props（`props.useWorkspaces(selector)` 返回 `{ items: WorkspaceView[] }`，兼容数组），列出 profile 里全部 workspace，不限制某个 workspace 有没有会话。当前会话的所属 workspace 只能按 `sessionIds.includes(sessionId)` 判定（没有直接的「当前 workspace」字段）；其它 workspace 的 `sessionIds` 可能为空（没有会话或本页尚未加载其会话列表），所以目标下拉**不能**用 `sessionIds` 过滤候选。`connectWorkspace(workspaceId, options?)` 对列表里的任意 workspaceId 都可用：在目标 workspace 里复用第一个可复用 blank（同样受 `agentPreset` 过滤），没有则新建。`title === 'default-workspace'` 是首用默认工作区的哨兵名，展示时本地化为「默认工作区」（`pickWorkspaceDefault`）；无标题时退回 `path` 的 basename 或 `workspaceId`。目标 `workspaceId` 只存在 Client 预览状态，不进入 `generate` 请求或缓存键；该契约按自动测试与用户于 2026-12-22 的真机验收确认。
 
 ### 5.1 0.3.0-rc.3 复核要点（2026-12-17，实机）
 
@@ -251,7 +259,7 @@ export function apply(ctx, config) {
 4. `sessionId`：非空字符串，长度 ≤ 200，拒绝控制字符。
 5. `endSeq`：可选，非负整数；缺省表示「到日志末尾」。
 6. `windowTurns`：可选，1–100 的整数；有值时覆盖本次折叠窗口，缺省走配置。范围与 `LIMITS.windowTurns` 同源，越界/小数/字符串一律 400 `bad-request`。
-7. 不认识的字段忽略（向前兼容），但对象必须是普通 JSON object。请求不包含 preset 字段；目标 preset 只存在 Client 预览状态，见 §10.2。
+7. 不认识的字段忽略（向前兼容），但对象必须是普通 JSON object。请求不包含 preset 与 workspace 字段；目标 preset / 目标 workspace 只存在 Client 预览状态，见 §10.2。
 
 ### 7.3 读取与截断
 
@@ -330,7 +338,7 @@ for (;;) {
 | 失败自动重试 | 由 provider 的 DSH 重试策略决定（§5、§7.5）：只重试抛出的异常或 `error` / `aborted` finish；`max-tokens`、`empty-output` 与后处理不重试；重试计数按请求归零；每次重试都是新的计费调用 |
 | 并发上限 | 同一 session 同时只允许一个不同 `endSeq` 的生成；超出 → 429 `busy`（简单、够用） |
 
-目标 preset 不影响生成产物，因此不在 `generate` 请求、缓存键或单飞键里；它只在预览确认后、`connectWorkspace` 时才生效（见 §10.2）。
+目标 preset 与目标 workspace 都不影响生成产物，因此不在 `generate` 请求、缓存键或单飞键里；它们只在预览确认后、`connectWorkspace` 时才生效（见 §10.2）。
 
 ### 7.7 错误码
 
@@ -536,21 +544,26 @@ function HandoverButton({ turn, seq, sessionId }) { … }
 
   `seq` prop 本身就是该回合的 closing sequence；优先用 `turn.end?.seq`，缺失时退回 `seq`。
   客户端超时 120 s（`AbortSignal.timeout(120_000)`，略大于 Host 的 90 s），避免 Host 正常超时返回前客户端先断开。
-- **目标 preset 选择（v0.5.0 / F3）**：点「交接」打开轮数弹窗时（`openChooser`）先清空 `agentPresetId` 并调用 `loadPresets()`：`fetch('/dsh-handover/presets', { method: 'GET', credentials: 'same-origin' })`，校验响应 `payload.ok === true && Array.isArray(payload.presets)` 后经 `sanitizePresetRoster` 只留显示字段（`id` 必须是非空字符串；`name` / `description` 只留非空字符串；`order` 只留有限数字；`broken` 只留非空字符串；非法条目与重复 `id` 跳过）。列表按 `order` 升序（无 `order` 排最后）。状态下拉 `[data-dsh-handover-preset]` 默认 `''`（`pickPresetDefault`，不指定），只有 `presetPhase === 'ready'` 且列表非空才可用；`broken` 项 `disabled` 且文案带失败原因（`pickPresetBroken`），不删除。加载中/空列表/加载失败均禁用下拉并显示对应提示（失败时另有 `pickPresetRetry` 重试按钮）；失败或空列表不阻断按默认行为确认，确认按钮仍可用。`presetRequest` ref 在每次加载、关闭弹窗、确认选择时自增，`alive` ref 与请求序号共同丢弃迟到响应（关闭弹窗/卸载后不更新状态）。确认时把当前 `agentPresetId` 交给 `run`，成功响应后存入 `preview.agentPreset`（未选为 `null`）；该字段**不进入** `generate` 请求体、缓存键或单飞键。预览下取消/关闭即丢弃选择；再次打开弹窗重新加载名单并回到默认不指定。
+- **目标 preset 选择（v0.5.0 / F3）**：点「交接」打开轮数弹窗时（`openChooser`）先清空 `agentPresetId` 并调用 `loadPresets()`：`fetch('/dsh-handover/presets', { method: 'GET', credentials: 'same-origin' })`，校验响应 `payload.ok === true && Array.isArray(payload.presets)` 后经 `sanitizePresetRoster` 只留显示字段（`id` 必须是非空字符串；`name` / `description` 只留非空字符串；`order` 只留有限数字；`broken` 只留非空字符串；非法条目与重复 `id` 跳过）。列表按 `order` 升序（无 `order` 排最后）。状态下拉 `[data-dsh-handover-preset]` 默认 `''`（`pickPresetDefault`，不指定），只有 `presetPhase === 'ready'` 且列表非空才可用；`broken` 项 `disabled` 且文案带失败原因（`pickPresetBroken`），不删除。加载中/空列表/加载失败均禁用下拉并显示对应提示（失败时另有 `pickPresetRetry` 重试按钮）；失败或空列表不阻断按默认行为确认，确认按钮仍可用。`presetRequest` ref 在每次加载、关闭弹窗、确认选择时自增，`alive` ref 与请求序号共同丢弃迟到响应（关闭弹窗/卸载后不更新状态）。确认时把当前 `agentPresetId` 与目标 workspace id 一起交给 `run`，成功响应后存入 `preview.agentPreset`（未选为 `null`）；该字段**不进入** `generate` 请求体、缓存键或单飞键。预览下取消/关闭即丢弃选择；再次打开弹窗重新加载名单并回到默认不指定。
+- **目标 workspace 选择（v0.5.1 / F4）**：`HandoverButton` 在外层分派：有 `props.useWorkspaces`（标准 props）时经 `WorkspaceBridge` 调 `props.useWorkspaces(identitySelector)` 并把结果作为 `workspaces` 传给 `HandoverBody`；hook 缺失时按空列表降级。`workspaceList` 兼容 `{ items: WorkspaceView[] }` 与数组；`currentWorkspace` 按 `sessionIds.includes(sessionId)` 找当前所属。弹窗里新增 `[data-dsh-handover-workspace]` 下拉（label `pickWorkspaceLabel`，hint `pickWorkspaceHint`），选项 `[data-dsh-handover-workspace-option]` 覆盖全部 `workspaceId` 非空的 workspace（**不用 `sessionIds` 过滤**；其它 workspace 的 `sessionIds` 可能为空）。选项文案 `workspaceName`：存储的 `title`；`title === 'default-workspace'` 显示为本地化 `pickWorkspaceDefault`；无标题退回 `path` 的 basename（或 `path` / `workspaceId`）。`openChooser` 每次把 `workspaceTargetId` 重置为 `currentWorkspaceId`，`closeChooser` 清空；找不到所属 workspace 时选中值为空串，下拉首项是 `disabled` 占位（`pickWorkspaceMissing`），仍可手动选其它项。确认时 `targetWorkspaceId = selectedWorkspaceId` 传给 `run`，生成成功后存入 `preview.workspaceId`（未选为 `null`）；**不进入** `generate` 请求体、缓存键或单飞键。预览层显示 `previewTarget`「目标 workspace：{name}」（`data-dsh-handover-target-workspace`）。关闭弹窗、取消预览、关闭预览都丢弃选择；重开回到当前 workspace。
 - **生成成功后先停在预览层**（v0.4 / F1）：不建会话、不 retain、不导航。预览层把 `payload.prompt` 放进可编辑的 `textarea`（`data-dsh-handover-editor`），显示模型名（`payload.model.provider / model`）、素材统计（`payload.stats.turns / elapsedMs`）、素材未提及的段落（`payload.missing`，只读列出）与计费提示（「本次模型调用已计费；取消预览不会退回」）。编辑即时写回组件 state；「复制」把当前编辑后的文本交给 `navigator.clipboard.writeText`（不可用或失败时显示失败提示）；「取消」/ Esc / 点遮罩关闭预览回到 `idle`，不调用 `connectWorkspace`；内容为空白（`text.trim() === ''`）时「写入新会话」与「复制」禁用并显示行内提示。写入进草稿的 `prompt` 是预览里的编辑后文本**原文**：不二次清洗、不二次补段；Host 看不到编辑结果。`writing` 阶段按钮与取消禁用，`running` ref 保证连点「写入新会话」只调用一次 `connectWorkspace` / `requestDraftInitialization`。
 - **缺口提示**（v0.4.1 / F2）：预览层里有两处标黄（warning 底色 + 边框，`previewGapStyle`）。① 素材未提及块（`data-dsh-handover-missing="true"`）：`payload.missing` 只读列出模型生成时素材没提到的段落，与 `ensureHeadings` 补的「（未提及）」一一对应。② 写入前自检块：每次渲染用 `briefGaps(preview.text)` 按当前编辑文本重算（不另存 state；`BRIEF_SECTIONS` 与 `lib/prompt.mjs` 的 `BRIEF_HEADINGS` 同序）——正文没有 `## 段名` 行（整段被删）、该段到下一个 `## ` 标题之间 `trim()` 为空、或只剩「（未提及）」都算缺口；有缺口渲染 `data-dsh-handover-gaps="true"` 标黄列出段名并提示「写入新会话后不会自动补齐」；六段齐全渲染 `data-dsh-handover-gaps="none"` 的通过文案；正文为空时不渲染（已有 `data-dsh-handover-empty`）。自检**只提示不阻断**：不禁用写入，也不改写入草稿的文本（仍是编辑后原文）。
 - 组件通过会话作用域的标准 props 拿到 `sessionId`：`SessionStandardProps` 含 `sessionId: SessionId`（`dsh-client-ui-session/src/client/index.ts:148-157`），渲染器把它并入每个 session-scope slot；`TurnTailOwnerProps` 本身只有 `turn/seq/openFile`。不要读全局「当前会话」，多标签页会串。
 - 成功后**不再用 `startSession`**（它返回 `void`，失败只进 Workspace notice，插件拿不到结果）。v0.1 改为显式两步，每一步都是真实 Promise：
 
   ```js
-  // 1) 当前会话所属 workspace（GlobalStandardProps 已提供 useWorkspaces）
-  const workspaces = useWorkspaces()
-  const ws = workspaces.items.find(item => item.sessionIds.includes(sessionId))
-  if (!ws) throw new Error('no-workspace')
+  // 1) 目标 workspace：弹窗里选的那个（存在 preview.workspaceId）；未选（旧路径）按
+  //    sessionIds.includes(sessionId) 找当前所属。每项 workspaceId 必须是当前列表里仍存在的。
+  const targetId = preview.workspaceId ?? null
+  const ws = targetId !== null
+    ? workspaces.find(item => item.workspaceId === targetId)
+    : workspaces.find(item => item.sessionIds.includes(sessionId))
+  if (!ws) throw new Error(targetId !== null ? 'no-target-workspace' : 'no-workspace')
 
   // 2) 复用/创建该 workspace 的 blank。注意：connectWorkspace 只建 Host 会话、
   //    不 retain（navigation.ts:217-219），所以这里没有可借的 binding。
   //    只有预览里显式选了目标 preset 才传第二参数；不选保持单参数旧调用。
+  //    ws 来自弹窗选择的目标 workspace（默认当前会话所属）——跨 workspace 走同一条路径。
   const newId = typeof preview.agentPreset === 'string' && preview.agentPreset !== ''
     ? await ctx.uiWorkspace.connectWorkspace(ws.workspaceId, { agentPreset: preview.agentPreset })
     : await ctx.uiWorkspace.connectWorkspace(ws.workspaceId)
@@ -590,6 +603,7 @@ function HandoverButton({ turn, seq, sessionId }) { … }
   ```
 
 - **目标 preset（v0.5.0 / F3）**：不自动继承原会话 preset；不选时仍单参数调用 `connectWorkspace(wsId)`，新会话回到 Host 默认 preset，保持 v0.1–v0.4.2 的行为。只有用户在弹窗里显式选择且确认写入新会话时，才传 `connectWorkspace(wsId, { agentPreset: preview.agentPreset })`。Host 的 rc.4 契约会复用未列 preset 或与请求相同 preset 的 blank，并按请求 preset 复用或新建；不同 preset 不会复用其它 preset 的 blank。选择只存在 `preview.agentPreset`，取消预览即丢失，绝不进 `generate` 请求或缓存键。preset 名单加载失败/空列表不阻断默认确认。
+- **跨 workspace（v0.5.1 / F4）**：目标下拉来自 `useWorkspaces` 标准 props，默认当前会话所属 workspace；选其它 workspace 时确认写入直接走 `connectWorkspace(目标 workspaceId, …)`，与「同 workspace 新建会话」是同一条路径（复用目标 workspace 的可复用 blank，否则新建；preset 与 workspace 互不排斥）。目标 `workspaceId` 只存在 `preview.workspaceId`，不进 generate 请求/缓存键；取消/关闭即丢弃。确认时按当前 workspace 列表**重新解析**目标：选的 workspace 已被移除 → 映射为 `errorNoTargetWorkspace`（「找不到目标 workspace，它可能已被移除」），不调用 `connectWorkspace`、不写草稿、不导航，也不静默改投当前 workspace；没选时找不到所属 workspace → 旧 `errorNoWorkspace`。原会话与两个 workspace 的已有会话都不被改动（只写目标 workspace 里复用的/新建的 blank 草稿）。目标 workspace 的 blank 若已有用户输入，仍按 `draftMode`（默认 `append`）处理；复用失败留空 blank 的已知限制同 §16/F6。
 - **`binding` 必须自己 retain**：`connectWorkspace` 只调 `sessions.create` 建 Host 会话、不保留（`navigation.ts:217-219`），因此 `ctx.sessions.binding(newId)` 会是 `undefined`。上面代码用 `sessions.retain(...)` 借 binding，`await ref.ready` 把打开失败变成真实 reject（映射 `failed`）；写入草稿后先 `openSession`，由 `mainView` 的 retain 接手（refcount +1）后才用 `released` 标志释放本地引用，异常路径由 `finally` 兜底释放。**顺序不能反**：`service.ts` 的 `scopes` 按 sessionId 建、`retainScope` 复用同一 record/binding，rc.3 实测先 `release()` 会让 scope 立即 retire，`openSession` 再 retain 时 materialize 出新 binding → 新 shell 从 localStorage 旧草稿种子重建，刚写进去的文本被旧值顶掉；先 open 则两次 retain 共享同一 record/binding/shell，composer 挂载后 `bindDraftPersistence` + `persistDraft()` 再把 shell 里的草稿刷进 store。`persistDraft` 只由 `DefaultConversationViews` 挂载时绑定（`DefaultConversationViews.tsx:27-32`），临时 handover shell 没有写手，不能指望它自己持久化。`retain` 对 `source` 是透传（`service.ts:306-320`），`SessionReferenceSourceMap` 仅预置 `controllerOperation`/`gateway`，v0.1 用 `'handover'` 只影响 `retainedBy` 统计，不会报错。
 - `connectWorkspace` 复用 workspace 里第一个可复用的 blank（rc.4 说明：已列入 Workspace、未归档、未指定 preset 或与请求的 `agentPreset` 相同；Host 按请求 preset 或默认 preset 复用它，不复用任何 blank 时新建）。写入语义与 `startSession` 完全一致。
 - 服务可达性待 spike：插件侧 `ctx.get('sessions')` / `binding` / `openSession` 的 target 形态（§16）。若 spike 失败，退回 `startSession` + 「已提交」文案。
@@ -599,7 +613,7 @@ function HandoverButton({ turn, seq, sessionId }) { … }
 | 状态 | 触发 | 展示 |
 |---|---|---|
 | `idle` | 初始 / 成功后 2 s 复位 | 「交接」 |
-| `choosing`（叠加在 `idle`/`error` 上，独立 state） | 点击「交接」 | 轮数选择弹窗（含目标 preset 下拉，打开时加载名单）；按钮禁用、遮罩覆盖页面；确认后进入 `loading`，取消/Esc/点遮罩回到原状态，不调用模型 |
+| `choosing`（叠加在 `idle`/`error` 上，独立 state） | 点击「交接」 | 轮数选择弹窗（含目标 preset 与目标 workspace 下拉；打开时加载 preset 名单、workspace 默认回到当前会话所属）；按钮禁用、遮罩覆盖页面；确认后进入 `loading`，取消/Esc/点遮罩回到原状态，不调用模型 |
 | `loading` | 弹窗确认 | 「生成中 · Ns」+ 禁用（同组件） |
 | `preview` | 生成成功（`ok: true`） | 预览弹层 `role="dialog"` + `data-dsh-handover-preview`：可编辑任务书、模型名、统计、缺段标黄、写入前自检、计费提示；按钮「取消 / 复制 / 写入新会话」与 Ctrl+Enter。此阶段不建会话、不 retain、不导航 |
 | `writing` | 预览层点「写入新会话」或 Ctrl+Enter | 草稿写入中：`textarea` 只读、取消与写入禁用，按钮显示「写入中…」 |
@@ -614,7 +628,7 @@ function HandoverButton({ turn, seq, sessionId }) { … }
 
 - 同一按钮的重复点击在 `loading` 期间与 `done` 的 2 s 展示窗内都被禁用；不同回合的按钮互不影响，但 Host 的 429 兜底。
 
-- 预览层的状态独立于阶段：`preview = { text, draftMode, model, stats, missing, agentPreset }`（`draftMode` 来自 `payload.draft.mode`，`agentPreset` 是弹窗显式选择的 id 或 `null`）。取消预览只清 `preview` 并回到 `idle`，选择随之丢弃，不写 `deliveredCuts`、不显示「已交接」；再次点「交接」重新选择轮数与加载 preset 名单（Host 5 分钟缓存命中时不重复烧 token，但仍需再次确认预览）。`writing` 期间按钮禁用；`commitPreview` 的 catch 与 `run` 一样把失败映射回 `error`，`openSession` 抛错也不会留下 `handed` 标记。缺口自检 `briefGaps(preview.text)` 每次渲染按当前文本重算（编辑即更新），不另存 state。
+- 预览层的状态独立于阶段：`preview = { text, draftMode, model, stats, missing, agentPreset, workspaceId }`（`draftMode` 来自 `payload.draft.mode`，`agentPreset` 是弹窗显式选择的 id 或 `null`，`workspaceId` 是弹窗显式选择的目标 workspace id 或 `null`）。取消预览只清 `preview` 并回到 `idle`，选择随之丢弃，不写 `deliveredCuts`、不显示「已交接」；再次点「交接」重新选择轮数、加载 preset 名单并回到当前 workspace 作为目标（Host 5 分钟缓存命中时不重复烧 token，但仍需再次确认预览）。`writing` 期间按钮禁用；`commitPreview` 的 catch 与 `run` 一样把失败映射回 `error`，`openSession` 抛错也不会留下 `handed` 标记。缺口自检 `briefGaps(preview.text)` 每次渲染按当前文本重算（编辑即更新），不另存 state。
 
 - 成功交接后，本页生命周期内把 `(sessionId, endSeq)` 记为已交接：`openSession` 跳去新会话、用户再回到原会话时，该按钮仍显示「已交接」（`data-dsh-handover="handed"`），点击可重新生成（Host 5 分钟缓存命中，不重复烧 token）。刷新页面即清空——状态是会话内的，不落盘。
 - 组件卸载 / 会话切换：`useEffect` cleanup 里 abort 在飞 `fetch`（`flight` ref），迟到的响应直接丢弃。
@@ -637,6 +651,7 @@ function HandoverButton({ turn, seq, sessionId }) { … }
 - `<button type="button">`，`disabled` + `aria-busy` 表示生成中，`title` 提供完整说明；按钮本身不抢焦点、不改变 DOM 结构。
 - 轮数弹窗：`role="dialog"` + `aria-modal="true"` + `aria-labelledby/aria-describedby`，打开时焦点落到数字输入框；Esc、点遮罩、取消都关闭；面板上的点击 `stopPropagation`，避免误触回合尾部。遮罩用 `position: fixed` + 主题 token，暗色主题跟随 DSH。
 - 目标 preset 下拉用 `<label>` 包裹可见文案 `pickPresetLabel` 关联，选项用原生 `<option>`；`broken` 项置灰并显示 `pickPresetBroken`，重试按钮 `type="button"`，加载失败提示使用主题 warning token。
+- 目标 workspace 下拉同样用 `<label>` + 原生 `<select>`，选项 `[data-dsh-handover-workspace-option]`；缺失当前所属时占位项 `disabled` 并显示 `pickWorkspaceMissing`；预览层用 `data-dsh-handover-target-workspace` 显示最终目标。
 - 预览层同样用主题 token 的遮罩/面板（更宽、可滚动）：`role="dialog"` + `aria-modal="true"` + `aria-labelledby`（标题）；`textarea` 带 `aria-label`，复制结果用 `role="status"` 的「已复制 / 复制失败，请手动全选复制」反馈；Esc、点遮罩、取消关闭（`writing` 期间不关）。焦点不强制陷阱，用户可自由切到剪贴板或其它窗口。
 
 ## 11. 配置
@@ -676,6 +691,8 @@ export const Config = Schema.object({
 
 **目标 preset 不是配置项（v0.5.0 / F3）**：配置仍只有 7 个键，不新增 `agentPreset`；目标 preset 是每次交接时在弹窗里临时选择的，默认不指定，选择只活在本次预览状态里。轮数默认值仍来自 `windowTurns`，preset 名单每次打开弹窗通过 Host 代理现查。
 
+**目标 workspace 也不是配置项（v0.5.1 / F4）**：配置仍只有 7 个键，不新增 `workspaceId`；目标 workspace 同样只在弹窗里临时选择，选择只活在本次预览状态里，取消/关闭即丢弃。列表来自标准 props，不经 Host 请求或缓存。
+
 **为什么每个字段都 volatile（关键坑）**：DSH settings 服务的 `volatileForm(schema)` 只保留 `.meta.volatile === true` 的字段，整个 schema 一个 volatile 字段都没有时返回 `undefined`，`describe()` 就**不列出这个 namespace**，插件页自然没有配置入口；`write()` 也会直接抛 `Plugin entry "<id>" has no volatile fields`。只导出普通 `Config` 是不够的（v0.2 首版就踩了这个坑：表单被静默隐藏）。加 `.volatile()` 同时带来第二个好处：volatile-only 保存走 loader 的 `_commitVolatile()`，把新值原地写进运行中插件的引用（`fiber.effectiveConfig` 里的同一批 ref），不重启、不重载插件；非 volatile 字段保存则会重启插件。
 
 **校验语义**：Cordis 在激活时调用 `Config['~standard'].validate(rawConfig)`，失败直接抛 `ValidationError`、插件不激活，错误文案带 JSON 路径（如 `$.windowTurns expected number >= 1 but got 0`）。这是有意的行为变化：v0.1 的原始 config 路径对非法值静默回退默认，v0.2 起改为启动即报错，避免用户以为改了配置其实没生效。字段缺省或显式写 `null` 时按默认值处理；未知键会原样留在 config 里，但 `resolveConfig` 构造的 `cfg` 只取白名单键，路由侧不受影响。运行时每次请求都用 `resolveConfig` 重新解包引用，所以保存后的值对下一次请求生效。
@@ -707,7 +724,7 @@ export const Config = Schema.object({
 ```json
 {
   "name": "dsh-handover",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Compress a completed turn into a self-contained task brief and open it as a draft in a new session.",
   "type": "module",
   "exports": {
@@ -753,7 +770,7 @@ export const Config = Schema.object({
 3. `route`：方法/Content-Type/体积/坏 JSON/sessionId/endSeq/`windowTurns` 校验；404/422/429/502/504 映射；成功响应 schema。
 4. `config`：`resolveConfig` 默认值、部分覆盖、非法值回退默认（兜底路径）、吃 volatile 引用；`schema`：导出 `Config`、**每个字段 `meta.volatile === true`（表单可见性的前提）**、空配置补全默认、合法覆盖、`resolveConfig` 同时接受普通值与 ref、5 个数字键越界/小数被拒、枚举非法被拒、表单投影元数据（default/min/max/step/description/枚举项）、`simplify` 只留非默认。
 5. `host-route`（真实 HTTP + 伪 ctx）：405/415/体积/坏 JSON/404/空区间/422/成功 schema/缓存/单飞/429/截断/模型报错/超时/`dispose`；**`windowTurns` 覆盖窗口且进入缓存键**；**客户端断开 abort**；**dispose 时 owner 与等待者都收 503 `cancelled`**；**缺段补「（未提及）」**；**成功响应 `missing` 列出缺哪几段**（完整为 `[]`，缺段为标题数组）。**自动重试（v0.4.2）**：可重试的 `finish.error` 与抛出的 `TRANSPORT` 重试成功且只交付最后一次文本（首 attempt 的半截文本被丢弃）；`normal` 白名单外 / `maxRetries` 用尽回 502 `llm-failed` 且附 `(after N attempts)`；失败不缓存、计数按 HTTP 请求重置；`timeoutMs` 覆盖退避等待（到点 504 且不再尝试）；退避中 `dispose` → 503 `cancelled` 且无下一次调用；Host 无 `providerRetryPolicy` 或读取抛错 → 单次尝试；`always` 策略下 AUTH 也重试；AUTH / 普通未知异常 / 截断 / 空输出不重试（既有用例补 `calls.llm === 1` 断言）。**preset 代理（v0.5.0）**：`ctx.inject` 注入 `agentPresets`；GET 只返回显示字段白名单（丢弃其它字段/坏条目）；非 GET → 405 且不读名单；服务缺失 / `list()` 抛错 / 非数组 → 503 `presets-unavailable`；卸载后两条路由都 404。
-6. `client`（定义期冒烟）：loader 注册、`inject` 服务清单、slot 顺序与文案、locale 字典覆盖取消/打开超时/弹窗/预览等 key；**有状态 hook 小运行时渲染弹窗并断言请求体里的 `windowTurns`**；**F1 预览层：成功后先进预览不建会话、模型名/统计/缺段渲染、编辑后「复制」拿到编辑文本、取消不建会话、全删空禁用写入、连点「写入新会话」只写一次且写进草稿的是编辑后原文、`requestDraftInitialization` 拿到的 `prompt` 是编辑后文本**；**F2 缺口自检：缺段标黄列出缺段名、空正文不显示自检、仍是「（未提及）」继续标黄、六段齐全显示通过**；**F3 preset（v0.5.0，2 例）**：GET 名单按 `order` 排序、`broken` 项置灰、生成请求体不含 `agentPreset`、确认写入时传所选 id；不选时仍单参数调用 `connectWorkspace`；关闭弹窗/重新加载后旧请求响应被请求序号丢弃。
+6. `client`（定义期冒烟）：loader 注册、`inject` 服务清单、slot 顺序与文案、locale 字典覆盖取消/打开超时/弹窗/预览等 key；**有状态 hook 小运行时渲染弹窗并断言请求体里的 `windowTurns`**；**F1 预览层：成功后先进预览不建会话、模型名/统计/缺段渲染、编辑后「复制」拿到编辑文本、取消不建会话、全删空禁用写入、连点「写入新会话」只写一次且写进草稿的是编辑后原文、`requestDraftInitialization` 拿到的 `prompt` 是编辑后文本**；**F2 缺口自检：缺段标黄列出缺段名、空正文不显示自检、仍是「（未提及）」继续标黄、六段齐全显示通过**；**F3 preset（v0.5.0，2 例）**：GET 名单按 `order` 排序、`broken` 项置灰、生成请求体不含 `agentPreset`、确认写入时传所选 id；不选时仍单参数调用 `connectWorkspace`；关闭弹窗/重新加载后旧请求响应被请求序号丢弃。**F4 跨 workspace（v0.5.1，5 例）**：下拉列出全部 workspace（含 `sessionIds` 为空的）并默认当前所属，`default-workspace` 显示为本地化默认工作区；选其它 workspace 后 generate 请求体仍只有 `sessionId`/`endSeq`、确认写入时 `connectWorkspace` 收到所选 workspaceId；workspace 与 preset 同传 `connectWorkspace(w2, { agentPreset })`；关弹窗/关预览丢弃选择、重开回到当前 workspace；确认前目标被移除 → 报 `errorNoTargetWorkspace` 且不调 `connectWorkspace`、不写草稿；会话不属于任何 workspace 时显示占位但可手动选目标。既有两个 preset 用例的选项过滤改用 `data-dsh-handover-preset-option`。
 7. `retry`（v0.4.2，纯函数 `lib/retry.mjs`）：normal / always 判定、`retryableCodes`、`maxRetries`、指数退避 + 抖动 + 封顶、`providerRetryAfterMs`（不超过 `maxDelayMs` 直接采用；超过时 normal 放弃、always 退回本地退避）、非法或畸形策略返回 `null`、非法 retry-after 忽略；`failureFacts` 对 `LlmFailure`、带 `code` 的异常、不匹配的 `failure` 快照与未知错误的归一化。
 
 手工 E2E（安装后，新会话里验证）：
@@ -777,6 +794,7 @@ export const Config = Schema.object({
 17. F2 缺口提示：删光某段正文（或把它改成「（未提及）」）→ 自检块标黄列出这段并提示「写入新会话后不会自动补齐」；补回正文 → 该段从自检列表消失；六段都有正文 → 显示「六段齐全，可以写入新会话」。`missing` 的素材缺段块与自检是两回事：补完正文后 `missing` 仍可能显示（历史事实），自检显示齐全；两处都只是提示，不禁用写入、不改草稿文本。
 18. 自动重试（v0.4.2）：让 provider 在首次交接请求上返回可重试失败（如上游 429 `RATE_LIMIT`）→ 页面保持「生成中」，Host 日志出现 `model request failed (RATE_LIMIT); retry 1 in … ms`，随后自动成功进入预览（预览文本不含失败 attempt 的半截内容）；不可重试错误（如 AUTH）立即失败；整个重试过程超过 `timeoutMs` → 超时失败；重试退避中关闭页面/切换会话 → 不留下继续计费的调用。
 19. F3 目标 preset（v0.5.0，需同时重载 Host 插件并刷新页面）：点「交接」→ 弹窗里的目标 preset 下拉按 `order` 列出；`broken` 项置灰并显示原因；选一个正常 preset 生成 → 生成成功后选中项仍在本次预览里 → 写入新会话，新会话显示所选 preset、草稿没有自动发送；不选（回默认项）→ 新会话仍是默认 preset；原会话 preset 不变。加载名单失败 → 显示加载失败与重试按钮，仍可不选确认；重试成功恢复列表；快速关弹窗再打开只显示最后一次响应。
+20. F4 跨 workspace（v0.5.1，只需刷新页面 Ctrl+R）：在 A 项目的已结束回合点「交接」→ 弹窗的「目标 workspace」默认选中 A 项目，列表包含其它 workspace（包括还没有会话的）；选 B 项目 → 生成成功 → 预览显示「目标 workspace：B 项目」→ 写入新会话 → 跳到 B 项目的新会话/blank，草稿完整且未自动发送；A 项目原会话与两个 workspace 已有会话的事件都没变。重开弹窗回到默认选中 A 项目；选 B 但不确认就取消 → 再次打开仍是 A。目标 workspace 在确认前被移除 → 写入时报「找不到目标 workspace」且不会落到别的 workspace。
 
 ## 15. 里程碑
 
@@ -789,7 +807,8 @@ export const Config = Schema.object({
 | v0.4.1 | F2 缺口提示：预览层标黄素材未提及段落；按当前编辑文本做写入前自检（`briefGaps`：整段缺失 / 空正文 / 仍是「（未提及）」→ 标黄列名，齐全显示通过），只提示不阻断、不改写入文本（2026-12-18） |
 | v0.4.2 | 交接生成自动重试：Host 按当前 provider 的 DSH 重试策略（normal / always）与退避规则重试瞬时失败；`timeoutMs` 覆盖全部尝试与退避；不新增配置键（2026-12-19） |
 | v0.5.0 | F3 目标 preset 选择：Host 只读 presets 代理、弹窗可选目标 preset（broken 置灰、失败可重试/不阻断默认）；确认写入时才传 `connectWorkspace(wsId, { agentPreset })`，不选仍单参数调用（2026-12-22） |
-| v2.0 | 跨 workspace 交接（workspace picker）、任务书模板自定义 |
+| v0.5.1 | F4 跨 workspace 交接：弹窗新增目标 workspace 下拉（默认当前会话所属、列出全部 workspace），确认写入时才把所选 `workspaceId` 传给 `connectWorkspace`（可与 `agentPreset` 同传）；选择只存预览状态、不进 generate（2026-12-22） |
+| 后续 | 任务书模板自定义等（F7–F9，见 ROADMAP） |
 
 ## 16. 风险与未决
 
@@ -825,8 +844,12 @@ export const Config = Schema.object({
 | preset 列表加载失败、为空或返回迟到 | 用户无法选 preset 或被旧响应覆盖选择 | 弹窗禁用下拉并显示失败/空提示，失败可重试；空/失败不阻断按默认行为确认；`presetRequest` 序号 + `alive` 丢弃关闭弹窗/重新加载后的迟到响应 |
 | `agentPresets.list()` 返回含隐藏字段/非数组/抛错 | 泄露字段或列表异常把弹窗卡死 | Host 只映射显示白名单；非数组/缺失/抛错统一 503 `presets-unavailable`；Host 不缓存名单 |
 | 选择了 `broken` preset 或先选后该 preset 被删 | 新会话无法按该 preset 打开 | `broken` 项在 UI 置灰不可选；Host 不看 preset 内容，确认写入时若 DSH 拒绝，`commitPreview` 映射为错误并留在预览，用户可取消后重开弹窗重选 |
-| 目标 preset 与 `connectWorkspace` 的 blank 复用不匹配 | 想换 preset 却复用了旧 preset 的 blank | rc.4 契约按请求 `agentPreset` 过滤可复用 blank；不选时仍单参数调用保持旧行为；F3 真机验收必须覆盖「有可复用 blank 时换 preset」 |
+| 目标 preset 与 `connectWorkspace` 的 blank 复用不匹配 | 想换 preset 却复用了旧 preset 的 blank | rc.4 契约按请求 `agentPreset` 过滤可复用 blank；不选时仍单参数调用保持旧行为；F3 真机验收已由用户于 2026-12-22 确认通过，后续改动 blank 复用逻辑时仍需覆盖「有可复用 blank 时换 preset」 |
 | 用户取消预览后误以为已保存 preset 选择 | 下次弹窗仍是默认，产生困惑 | preset 只在本次预览状态；取消即丢弃；每次打开弹窗重新加载名单并回到默认项 |
+| 其它 workspace 的 `sessionIds` 为空，被误当成「不可选」 | 无法跨 workspace 选目标 | 下拉列表不做 `sessionIds` 过滤，只要求 `workspaceId` 非空；当前所属按 `sessionIds.includes(sessionId)` 判定；无所属时显示占位项且仍可手选 |
+| 确认写入前目标 workspace 被移除或列表变化 | 任务书写到错误的 workspace | `commitPreview` 按当前列表重新解析 `preview.workspaceId`；找不到即 `errorNoTargetWorkspace`，不调用 `connectWorkspace`、不写草稿、不改投；未选目标时保持旧的「当前会话所属」解析 |
+| 跨 workspace 复用的 blank 已有用户输入 | `append` 叠加 / `keep` 不写 | 与同 workspace 一样按 `draftMode` 三态处理（F6 另解）；复用同样按请求 `agentPreset` 过滤 blank |
+| 跨 workspace 交接目标空白/已有会话被改动 | 用户担心原会话或两个 workspace 的会话被改 | 插件只对目标 workspace 里 `connectWorkspace` 复用/新建的那一个 blank 调用 `requestDraftInitialization`，不触碰其它会话；原会话只读；验收清单第 20 条真机确认 |
 
 ## 17. 附：请求 / 响应样例
 

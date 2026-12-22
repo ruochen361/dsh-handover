@@ -27,6 +27,8 @@ window.__ModuleLoader__.load({
     const MAX_TURNS = 100
     // Must match BRIEF_HEADINGS in lib/prompt.mjs; used by the preview's gap self-check.
     const BRIEF_SECTIONS = ['目标', '已完成', '未完成', '关键文件与位置', '约束与偏好', '验收标准']
+    // Host-side sentinel title for the automatic first-use workspace; shown localized.
+    const DEFAULT_WORKSPACE_TITLE = 'default-workspace'
     const PICK_TITLE_ID = 'dsh-handover-pick-title'
     const PREVIEW_TITLE_ID = 'dsh-handover-preview-title'
 
@@ -53,9 +55,14 @@ window.__ModuleLoader__.load({
       pickPresetsFailed: 'preset 列表加载失败，仍可按默认行为继续。',
       pickPresetsRetry: '重试',
       pickPresetBroken: '{name}（不可用）',
+      pickWorkspaceLabel: '目标 workspace',
+      pickWorkspaceHint: '默认是当前会话所在的 workspace；选别的会在那里新建或复用空白会话，写入后跳过去。',
+      pickWorkspaceDefault: '默认工作区',
+      pickWorkspaceMissing: '未找到当前会话的 workspace',
       previewTitle: '预览任务书',
       previewIntro: '模型生成的任务书如下，可以直接修改。确认后写进新会话的输入框草稿，不会自动发送。',
       previewModel: '模型：{name}',
+      previewTarget: '目标 workspace：{name}',
       previewStats: '素材 {turns} 个回合 · 用时 {seconds}s',
       previewMissing: '素材未提及：{sections}（生成时已按模板补「（未提及）」，可在上面直接改写）',
       previewGaps: '写入前自检：{sections} 还没有正文（段落被删掉，或仍是「（未提及）」）——写入新会话后不会自动补齐。',
@@ -78,6 +85,7 @@ window.__ModuleLoader__.load({
       retrySuffix: '（点击重试）',
       retryHint: '，点击重试',
       errorNoWorkspace: '找不到这个会话所属的工作区',
+      errorNoTargetWorkspace: '找不到目标 workspace，它可能已被移除',
       errorDraftBlocked: '新会话的输入框当前不可写入',
       errorNotRetained: '新会话没能打开',
       errorOpenTimeout: '新会话打开超时',
@@ -145,9 +153,14 @@ window.__ModuleLoader__.load({
       pickPresetsFailed: 'Could not load presets; you can still continue with the default behavior.',
       pickPresetsRetry: 'Retry',
       pickPresetBroken: '{name} (unavailable)',
+      pickWorkspaceLabel: 'Target workspace',
+      pickWorkspaceHint: 'Defaults to this session\'s workspace. Another choice creates or reuses a blank session there and switches to it after writing.',
+      pickWorkspaceDefault: 'Default workspace',
+      pickWorkspaceMissing: 'This session\'s workspace was not found',
       previewTitle: 'Preview the brief',
       previewIntro: 'This is the model\'s brief — edit it freely. Confirming writes it into a new session\'s input draft; nothing is sent automatically.',
       previewModel: 'Model: {name}',
+      previewTarget: 'Target workspace: {name}',
       previewStats: '{turns} source turns · {seconds}s',
       previewMissing: 'Not covered by the source: {sections} (generated as "not mentioned" placeholders; edit them above if you can fill the gap)',
       previewGaps: 'Pre-write check: {sections} still have no content (section removed, or left as "not mentioned") — writing the draft will not fill them in.',
@@ -170,6 +183,7 @@ window.__ModuleLoader__.load({
       retrySuffix: ' (retry)',
       retryHint: ' — click to retry',
       errorNoWorkspace: 'No workspace found for this session',
+      errorNoTargetWorkspace: 'The target workspace is no longer available',
       errorDraftBlocked: 'The new session input is not writable right now',
       errorNotRetained: 'The new session could not be opened',
       errorOpenTimeout: 'Timed out opening the new session',
@@ -344,6 +358,16 @@ window.__ModuleLoader__.load({
       if (Array.isArray(snapshot)) return snapshot
       if (Array.isArray(snapshot?.items)) return snapshot.items
       return []
+    }
+
+    /** Label for a workspace option: stored title, localized default title, or the path basename. */
+    function workspaceName(workspace) {
+      const title = typeof workspace?.title === 'string' ? workspace.title.trim() : ''
+      if (title !== '' && title !== DEFAULT_WORKSPACE_TITLE) return title
+      if (title === DEFAULT_WORKSPACE_TITLE) return text('pickWorkspaceDefault')
+      const path = typeof workspace?.path === 'string' ? workspace.path.trim() : ''
+      const base = path.split(/[\\/]/).filter(Boolean).pop() ?? ''
+      return base || path || String(workspace?.workspaceId ?? '')
     }
 
     // ------------------------------------------------------------------
@@ -673,6 +697,7 @@ window.__ModuleLoader__.load({
       const [turnsInput, setTurnsInput] = useState('')
       const [turnsInvalid, setTurnsInvalid] = useState(false)
       const [agentPresetId, setAgentPresetId] = useState('')
+      const [workspaceTargetId, setWorkspaceTargetId] = useState('')
       const [presetPhase, setPresetPhase] = useState('idle')
       const [presetRoster, setPresetRoster] = useState([])
       const alive = useRef(true)
@@ -701,6 +726,21 @@ window.__ModuleLoader__.load({
         return leftOrder - rightOrder
       })
       const selectedPreset = orderedPresets.find((preset) => preset.id === agentPresetId) ?? null
+      // F4：当前会话所属 workspace（按 sessionIds 判定）；目标 workspace 只在弹窗里选，
+      // 其它 workspace 的 sessionIds 可能为空，所以选项列表不做任何过滤。
+      const currentWorkspace = workspaces.find(
+        (item) => Array.isArray(item?.sessionIds) && item.sessionIds.includes(sessionId),
+      ) ?? null
+      const currentWorkspaceId = typeof currentWorkspace?.workspaceId === 'string'
+        ? currentWorkspace.workspaceId
+        : ''
+      const workspaceOptions = workspaces.filter(
+        (item) => item !== null && typeof item === 'object'
+          && typeof item.workspaceId === 'string' && item.workspaceId !== '',
+      )
+      const selectedWorkspaceId = workspaceOptions.some((item) => item.workspaceId === workspaceTargetId)
+        ? workspaceTargetId
+        : ''
 
       useEffect(() => () => {
         alive.current = false
@@ -726,6 +766,8 @@ window.__ModuleLoader__.load({
         setTurnsInvalid(false)
         setTurnsInput(lastChosenTurns === null ? '' : String(lastChosenTurns))
         setAgentPresetId('')
+        // 每次打开都回到「当前会话所在 workspace」；上次的选择只属于上一次交接。
+        setWorkspaceTargetId(currentWorkspaceId)
         setChoosing(true)
         loadPresets()
       }
@@ -735,6 +777,7 @@ window.__ModuleLoader__.load({
         setChoosing(false)
         setTurnsInvalid(false)
         setAgentPresetId('')
+        setWorkspaceTargetId('')
       }
 
       function choosePreset(value) {
@@ -776,14 +819,20 @@ window.__ModuleLoader__.load({
           return
         }
         const selectedPresetId = agentPresetId
+        // 选过的目标在弹窗还开着时被移除：保留原 id 交给写入前重解析报错，
+        // 不把它当成「没选」而静默改投当前会话的 workspace。
+        const targetWorkspaceId = selectedWorkspaceId !== ''
+          ? selectedWorkspaceId
+          : (workspaceTargetId !== '' && workspaceTargetId !== currentWorkspaceId ? workspaceTargetId : '')
         lastChosenTurns = parsed.turns ?? null
         presetRequest.current += 1
         setChoosing(false)
         setTurnsInvalid(false)
-        run(parsed.turns, selectedPresetId)
+        setWorkspaceTargetId('')
+        run(parsed.turns, selectedPresetId, targetWorkspaceId)
       }
 
-      async function run(turns, agentPreset = '') {
+      async function run(turns, agentPreset = '', targetWorkspaceId = '') {
         if (running.current) return
         running.current = true
         setPhase('loading')
@@ -829,6 +878,7 @@ window.__ModuleLoader__.load({
             stats: payload.stats ?? null,
             missing: Array.isArray(payload.missing) ? payload.missing : [],
             agentPreset: typeof agentPreset === 'string' && agentPreset !== '' ? agentPreset : null,
+            workspaceId: typeof targetWorkspaceId === 'string' && targetWorkspaceId !== '' ? targetWorkspaceId : null,
           })
           setCopied(null)
           setPhase('preview')
@@ -894,11 +944,15 @@ window.__ModuleLoader__.load({
           const conversation = ctx?.conversation
           if (!uiWorkspace?.connectWorkspace || !sessions?.retain) failure('errorNotRetained')
 
-          // 当前会话所属 workspace：GlobalStandardProps 的 useWorkspaces 已给出。
-          const workspace = workspaces.find(
-            (item) => Array.isArray(item?.sessionIds) && item.sessionIds.includes(sessionId),
-          )
-          if (!workspace) failure('errorNoWorkspace')
+          // F4：目标 workspace 是弹窗里选择、存在预览里的那个；旧的缺省路径回退到
+          // 当前会话所属 workspace（sessionIds 判定）。选过的目标被移除时不再静默改投。
+          const targetId = typeof preview.workspaceId === 'string' ? preview.workspaceId : ''
+          const workspace = targetId !== ''
+            ? workspaces.find((item) => item?.workspaceId === targetId)
+            : workspaces.find(
+              (item) => Array.isArray(item?.sessionIds) && item.sessionIds.includes(sessionId),
+            )
+          if (!workspace) failure(targetId !== '' ? 'errorNoTargetWorkspace' : 'errorNoWorkspace')
 
           // connectWorkspace 只建 Host 会话、不 retain；binding 必须自己借。
           const newId = typeof preview.agentPreset === 'string' && preview.agentPreset !== ''
@@ -1027,9 +1081,17 @@ window.__ModuleLoader__.load({
 
       const presetSelectDisabled = presetPhase !== 'ready' || orderedPresets.length === 0
       const presetOptions = presetPhase === 'loading'
-        ? [React.createElement('option', { key: 'preset-loading', value: '' }, text('pickPresetsLoading'))]
+        ? [React.createElement(
+            'option',
+            { key: 'preset-loading', 'data-dsh-handover-preset-option': 'true', value: '' },
+            text('pickPresetsLoading'),
+          )]
         : [
-            React.createElement('option', { key: 'preset-default', value: '' }, text('pickPresetDefault')),
+            React.createElement(
+              'option',
+              { key: 'preset-default', 'data-dsh-handover-preset-option': 'true', value: '' },
+              text('pickPresetDefault'),
+            ),
             ...orderedPresets.map((preset) => {
               const presetLabel = preset.name ?? preset.id
               const broken = typeof preset.broken === 'string' && preset.broken !== ''
@@ -1037,6 +1099,7 @@ window.__ModuleLoader__.load({
                 'option',
                 {
                   key: `preset-option-${preset.id}`,
+                  'data-dsh-handover-preset-option': 'true',
                   value: preset.id,
                   disabled: broken,
                   title: broken ? preset.broken : preset.description,
@@ -1210,6 +1273,52 @@ window.__ModuleLoader__.load({
           ),
           React.createElement(
             'div',
+            { style: { marginTop: 12 } },
+            React.createElement(
+              'label',
+              { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+              React.createElement('span', { style: { fontSize: 13, whiteSpace: 'nowrap' } }, text('pickWorkspaceLabel')),
+              React.createElement(
+                'select',
+                {
+                  'data-dsh-handover-workspace': 'true',
+                  value: selectedWorkspaceId,
+                  disabled: workspaceOptions.length === 0,
+                  onChange: (event) => setWorkspaceTargetId(event.target.value),
+                  style: { ...cfgInputStyle, maxWidth: 'none', flex: 1, minWidth: 0 },
+                },
+                ...(selectedWorkspaceId === ''
+                  ? [React.createElement(
+                      'option',
+                      {
+                        key: 'workspace-placeholder',
+                        'data-dsh-handover-workspace-option': 'true',
+                        value: '',
+                        disabled: true,
+                      },
+                      text('pickWorkspaceMissing'),
+                    )]
+                  : []),
+                ...workspaceOptions.map((workspace) => React.createElement(
+                  'option',
+                  {
+                    key: `workspace-option-${workspace.workspaceId}`,
+                    'data-dsh-handover-workspace-option': 'true',
+                    value: workspace.workspaceId,
+                    title: typeof workspace.path === 'string' ? workspace.path : undefined,
+                  },
+                  workspaceName(workspace),
+                )),
+              ),
+            ),
+            React.createElement(
+              'div',
+              { style: { ...cfgHintStyle, marginTop: 4 } },
+              text('pickWorkspaceHint'),
+            ),
+          ),
+          React.createElement(
+            'div',
             { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 } },
             React.createElement(
               'button',
@@ -1241,6 +1350,14 @@ window.__ModuleLoader__.load({
         : text('previewStats')
           .replace('{turns}', String(preview.stats.turns))
           .replace('{seconds}', ((Number(preview.stats.elapsedMs) || 0) / 1000).toFixed(1))
+      const previewWorkspace = preview === null
+        ? null
+        : (typeof preview.workspaceId === 'string' && preview.workspaceId !== ''
+            ? (workspaces.find((item) => item?.workspaceId === preview.workspaceId) ?? null)
+            : currentWorkspace)
+      const previewWorkspaceText = previewWorkspace === null
+        ? null
+        : text('previewTarget').replace('{name}', workspaceName(previewWorkspace))
       const previewEmpty = preview !== null && preview.text.trim() === ''
       const previewGaps = preview === null ? [] : briefGaps(preview.text)
       const writing = phase === 'writing'
@@ -1308,6 +1425,21 @@ window.__ModuleLoader__.load({
             { style: { ...cfgHintStyle, lineHeight: '18px', marginBottom: 8 } },
             text('previewIntro'),
           ),
+          previewWorkspaceText === null
+            ? null
+            : React.createElement(
+              'div',
+              {
+                'data-dsh-handover-target-workspace': 'true',
+                style: {
+                  fontSize: 12,
+                  lineHeight: '18px',
+                  marginBottom: 8,
+                  color: 'var(--dsw-alias-label-secondary, #6b6b6b)',
+                },
+              },
+              previewWorkspaceText,
+            ),
           React.createElement('textarea', {
             'data-dsh-handover-editor': 'true',
             'aria-label': text('previewTitle'),
